@@ -9,6 +9,9 @@ use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::error::{FinanceError, Result};
 
+/// 半开时间区间 `[from, to)`，两端都可能为空（表示不限）
+pub type TimeRange = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
 /// 解析月份字符串（YYYY-MM）
 pub fn parse_month(month_str: &str) -> Result<(i32, u32)> {
     let parts: Vec<&str> = month_str.split('-').collect();
@@ -75,7 +78,7 @@ pub fn resolve_range(
     month: Option<&str>,
     from: Option<&str>,
     to: Option<&str>,
-) -> Result<(Option<DateTime<Utc>>, Option<DateTime<Utc>>)> {
+) -> Result<TimeRange> {
     if let Some(month) = month {
         let (year, month) = parse_month(month)?;
         let (start, end) = month_bounds(year, month)?;

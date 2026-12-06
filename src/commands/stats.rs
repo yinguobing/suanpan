@@ -64,12 +64,7 @@ pub enum StatsView {
 /// - 有 `--from`：`[from 00:00, to 23:59:59]`，`--to` 缺省为今天
 /// - 只有 `--month`：`[本月 1 日, 下月 1 日)`
 /// - 都不给：不限区间
-fn resolve_bounds(
-    args: &StatsArgs,
-) -> Result<(
-    Option<chrono::DateTime<chrono::Utc>>,
-    Option<chrono::DateTime<chrono::Utc>>,
-)> {
+fn resolve_bounds(args: &StatsArgs) -> Result<crate::time::TimeRange> {
     if let Some(from) = &args.from {
         let from_date = parse_date(from)?;
         let to_date = match &args.to {
@@ -343,7 +338,7 @@ fn print_category_breakdown(
 
     let mut categories: Vec<_> = category_breakdown.iter().collect();
     // 按金额降序排序
-    categories.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+    categories.sort_by_key(|b| std::cmp::Reverse(b.1 .1));
 
     match output_format {
         OutputFormat::Machine => {

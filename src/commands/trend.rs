@@ -31,14 +31,17 @@ pub struct TrendArgs {
     pub show_ids: bool,
 }
 
+/// 分类趋势：(分类路径, [(周期标签, 金额)])
+pub type CategoryTrends = Vec<(String, Vec<(String, Decimal)>)>;
+
 /// 趋势数据（打印与 MCP 共用，不含任何格式化）
 pub struct TrendView {
     pub period: TrendPeriod,
     pub from_date: NaiveDate,
     pub to_date: NaiveDate,
     pub stats: Vec<TrendStats>,
-    /// 仅在 `--by-category` 时填充：(分类路径, [(周期标签, 金额)])
-    pub category_trends: Option<Vec<(String, Vec<(String, Decimal)>)>>,
+    /// 仅在 `--by-category` 时填充
+    pub category_trends: Option<CategoryTrends>,
 }
 
 /// 解析参数、取数，不打印

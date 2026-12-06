@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
 ### Added
 - **命令层拆成「算」与「印」两半**：`commands::stats::compute` / `trend::compute` /
   `compare::compute` / `list::compute` / `add::create` 只负责取数与落库、不打印，

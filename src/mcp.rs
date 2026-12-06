@@ -1135,7 +1135,7 @@ impl SuanpanServer {
 #[tool_handler(
     router = self.tool_router,
     name = "suanpan",
-    version = "0.2.0",
+    version = "0.3.0",
     instructions = "算盘（suanpan）个人账本的记账/查询入口。金额一律传数字，不要自己算加减——统计请调 suanpan_stats / suanpan_trend / suanpan_compare，让程序用 Decimal 精确计算。记账前若不确定账户名，先调 suanpan_accounts；分类路径用「一级/二级」。"
 )]
 impl ServerHandler for SuanpanServer {}

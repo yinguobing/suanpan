@@ -599,7 +599,7 @@ impl Database {
             .collect();
 
         // 按净流入排序
-        account_stats.sort_by(|a, b| b.net_flow.cmp(&a.net_flow));
+        account_stats.sort_by_key(|b| std::cmp::Reverse(b.net_flow));
 
         Ok(account_stats)
     }
@@ -714,7 +714,7 @@ impl Database {
             }
 
             // 按金额绝对值降序排序子分类
-            children.sort_by(|a, b| b.total_amount.abs().cmp(&a.total_amount.abs()));
+            children.sort_by_key(|b| std::cmp::Reverse(b.total_amount.abs()));
 
             // 计算完整路径
             let full_path = build_full_path(category_id, category_map);
@@ -781,7 +781,7 @@ impl Database {
         }
 
         // 7. 按总金额绝对值降序排序根分类
-        root_stats.sort_by(|a, b| b.total_amount.abs().cmp(&a.total_amount.abs()));
+        root_stats.sort_by_key(|b| std::cmp::Reverse(b.total_amount.abs()));
 
         Ok(root_stats)
     }

@@ -147,7 +147,7 @@ fn calculate_expense_by_category(
         .collect();
 
     // 按金额降序排序
-    result.sort_by(|a, b| b.amount.cmp(&a.amount));
+    result.sort_by_key(|b| std::cmp::Reverse(b.amount));
     result
 }
 
@@ -233,7 +233,7 @@ fn calculate_daily_stats(transactions: &[Transaction], year: i32, month: u32) ->
         })
         .collect();
 
-    result.sort_by(|a, b| a.date.cmp(&b.date));
+    result.sort_by_key(|a| a.date);
     result
 }
 
