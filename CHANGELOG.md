@@ -8,6 +8,10 @@
 ## [Unreleased]
 
 ### Added
+- **命令层拆成「算」与「印」两半**：`commands::stats::compute` / `trend::compute` /
+  `compare::compute` / `list::compute` / `add::create` 只负责取数与落库、不打印，
+  `execute` 只负责打印。MCP 工具直接复用这些函数，MCP 与 CLI 的口径不会再各写一套。
+  CLI 输出逐字节未变（24 组命令 + 人类可读格式对比过）。
 - **内置 MCP server**：`suanpan mcp` 在 stdio 上提供 11 个工具（记账/查流水/统计/趋势/环比同比/
   账户/分类/改删），智能体可直接以工具调用记账，不用拼命令行。用 `rmcp` 官方 Rust SDK 实现，
   可用 `--no-default-features` 编出不含 MCP 的精简版。

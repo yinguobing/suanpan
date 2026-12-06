@@ -9,7 +9,7 @@ use crate::output::{print_empty_line, print_title, OutputFormat, OutputTable};
 use crate::time::{parse_date, parse_month};
 
 /// 统计报表
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub struct StatsArgs {
     /// 月份（格式：YYYY-MM）
     #[arg(short, long, group = "time_range")]
@@ -40,49 +40,101 @@ pub struct StatsArgs {
     pub show_ids: bool,
 }
 
-pub async fn execute(db: &Database, args: StatsArgs, output_format: OutputFormat) -> Result<()> {
-    // 处理账户统计
-    if args.by_account || args.account.is_some() {
-        let (from_dt, to_dt) = if let Some(from) = &args.from {
-            // 自定义日期范围
-            let from_date = parse_date(from)?;
-            let to_date = match &args.to {
-                Some(to_str) => parse_date(to_str)?,
-                None => Local::now().date_naive(),
-            };
+/// 统计视图：打印与 MCP 共用，不含任何格式化
+pub enum StatsView {
+    /// 月度统计（`--month` 或默认当月）
+    Monthly(MonthlyStats),
+    /// 自定义日期区间统计
+    Period(PeriodStats),
+    /// 层级分类统计（`--by-category`）
+    Hierarchical {
+        title: String,
+        rows: Vec<HierarchicalCategoryStats>,
+    },
+    /// 账户统计（`--by-account` / `--account`）
+    ByAccount {
+        rows: Vec<crate::db::surreal::AccountStats>,
+        single_account: bool,
+    },
+}
 
-            if from_date > to_date {
-                return Err(crate::error::FinanceError::Validation(
-                    "起始日期不能晚于结束日期".to_string(),
-                ));
-            }
-
-            let from_dt = from_date.and_hms_opt(0, 0, 0).unwrap().and_utc();
-            let to_dt = to_date.and_hms_opt(23, 59, 59).unwrap().and_utc();
-            (Some(from_dt), Some(to_dt))
-        } else if let Some(month_str) = &args.month {
-            // 指定月份
-            let (year, month) = parse_month(month_str)?;
-            let start = NaiveDate::from_ymd_opt(year, month, 1)
-                .ok_or_else(|| crate::error::FinanceError::Validation("无效的日期".to_string()))?;
-            let end = if month == 12 {
-                NaiveDate::from_ymd_opt(year + 1, 1, 1)
-            } else {
-                NaiveDate::from_ymd_opt(year, month + 1, 1)
-            }
-            .ok_or_else(|| crate::error::FinanceError::Validation("无效的日期".to_string()))?;
-
-            let from_dt = start.and_hms_opt(0, 0, 0).unwrap().and_utc();
-            let to_dt = end.and_hms_opt(0, 0, 0).unwrap().and_utc();
-            (Some(from_dt), Some(to_dt))
-        } else {
-            // 不限定日期范围
-            (None, None)
+/// 把 `--from/--to/--month` 归一成时间区间。
+///
+/// 账户统计、分类统计、总体统计原先各抄了一份，口径一致：
+/// - 有 `--from`：`[from 00:00, to 23:59:59]`，`--to` 缺省为今天
+/// - 只有 `--month`：`[本月 1 日, 下月 1 日)`
+/// - 都不给：不限区间
+fn resolve_bounds(
+    args: &StatsArgs,
+) -> Result<(
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<chrono::DateTime<chrono::Utc>>,
+)> {
+    if let Some(from) = &args.from {
+        let from_date = parse_date(from)?;
+        let to_date = match &args.to {
+            Some(to_str) => parse_date(to_str)?,
+            None => Local::now().date_naive(),
         };
 
-        // 解析账户参数（可能是ID或名称）
+        if from_date > to_date {
+            return Err(crate::error::FinanceError::Validation(
+                "起始日期不能晚于结束日期".to_string(),
+            ));
+        }
+
+        let from_dt = from_date.and_hms_opt(0, 0, 0).unwrap().and_utc();
+        let to_dt = to_date.and_hms_opt(23, 59, 59).unwrap().and_utc();
+        Ok((Some(from_dt), Some(to_dt)))
+    } else if let Some(month_str) = &args.month {
+        let (year, month) = parse_month(month_str)?;
+        let start = NaiveDate::from_ymd_opt(year, month, 1)
+            .ok_or_else(|| crate::error::FinanceError::Validation("无效的日期".to_string()))?;
+        let end = if month == 12 {
+            NaiveDate::from_ymd_opt(year + 1, 1, 1)
+        } else {
+            NaiveDate::from_ymd_opt(year, month + 1, 1)
+        }
+        .ok_or_else(|| crate::error::FinanceError::Validation("无效的日期".to_string()))?;
+
+        Ok((
+            Some(start.and_hms_opt(0, 0, 0).unwrap().and_utc()),
+            Some(end.and_hms_opt(0, 0, 0).unwrap().and_utc()),
+        ))
+    } else {
+        Ok((None, None))
+    }
+}
+
+/// 分类统计的标题（CLI 打印用）
+fn hierarchical_title(args: &StatsArgs) -> Result<String> {
+    if let Some(from) = &args.from {
+        let from_date = parse_date(from)?;
+        let to_date = match &args.to {
+            Some(to_str) => parse_date(to_str)?,
+            None => Local::now().date_naive(),
+        };
+        Ok(if from_date == to_date {
+            format!("{} 分类统计", from_date)
+        } else {
+            format!("{} 至 {} 分类统计", from_date, to_date)
+        })
+    } else if let Some(month_str) = &args.month {
+        let (year, month) = parse_month(month_str)?;
+        Ok(format!("{}年{}月 分类统计", year, month))
+    } else {
+        Ok("全部分类统计".to_string())
+    }
+}
+
+/// 解析参数、取数，不打印
+pub async fn compute(db: &Database, args: &StatsArgs) -> Result<StatsView> {
+    // 账户统计优先
+    if args.by_account || args.account.is_some() {
+        let (from_dt, to_dt) = resolve_bounds(args)?;
+
+        // 账户参数可能是 ID 或名称
         let account_filter = if let Some(acc) = &args.account {
-            // 先尝试作为ID查找，如果找不到则作为名称查找
             if let Some(account) = db.get_account(acc).await? {
                 Some(account.id)
             } else if let Some(account) = db.find_account_by_name(acc).await? {
@@ -97,122 +149,74 @@ pub async fn execute(db: &Database, args: StatsArgs, output_format: OutputFormat
             None
         };
 
-        let account_stats = db
+        let rows = db
             .get_stats_by_account(account_filter.as_deref(), from_dt, to_dt)
             .await?;
 
-        // 如果指定了特定账户，过滤只显示该账户
-        let filtered_stats: Vec<_> = if args.account.is_some() {
-            account_stats
-                .into_iter()
+        let rows: Vec<_> = if args.account.is_some() {
+            rows.into_iter()
                 .filter(|s| Some(&s.account_id) == account_filter.as_ref())
                 .collect()
         } else {
-            account_stats
+            rows
         };
 
-        print_account_stats(
-            &filtered_stats,
-            args.show_ids,
-            args.account.is_some(),
-            output_format,
-        );
-        return Ok(());
+        return Ok(StatsView::ByAccount {
+            rows,
+            single_account: args.account.is_some(),
+        });
     }
 
-    // 处理按分类层级统计
+    // 层级分类统计
     if args.by_category {
-        let (from_dt, to_dt, title) = if let Some(from) = &args.from {
-            // 自定义日期范围
-            let from_date = parse_date(from)?;
-            let to_date = match &args.to {
-                Some(to_str) => parse_date(to_str)?,
-                None => Local::now().date_naive(),
-            };
-
-            if from_date > to_date {
-                return Err(crate::error::FinanceError::Validation(
-                    "起始日期不能晚于结束日期".to_string(),
-                ));
-            }
-
-            let from_dt = from_date.and_hms_opt(0, 0, 0).unwrap().and_utc();
-            let to_dt = to_date.and_hms_opt(23, 59, 59).unwrap().and_utc();
-
-            let title = if from_date == to_date {
-                format!("{} 分类统计", from_date)
-            } else {
-                format!("{} 至 {} 分类统计", from_date, to_date)
-            };
-            (Some(from_dt), Some(to_dt), title)
-        } else if let Some(month_str) = &args.month {
-            // 指定月份
-            let (year, month) = parse_month(month_str)?;
-            let start = NaiveDate::from_ymd_opt(year, month, 1)
-                .ok_or_else(|| crate::error::FinanceError::Validation("无效的日期".to_string()))?;
-            let end = if month == 12 {
-                NaiveDate::from_ymd_opt(year + 1, 1, 1)
-            } else {
-                NaiveDate::from_ymd_opt(year, month + 1, 1)
-            }
-            .ok_or_else(|| crate::error::FinanceError::Validation("无效的日期".to_string()))?;
-
-            let from_dt = start.and_hms_opt(0, 0, 0).unwrap().and_utc();
-            let to_dt = end.and_hms_opt(0, 0, 0).unwrap().and_utc();
-
-            let title = format!("{}年{}月 分类统计", year, month);
-            (Some(from_dt), Some(to_dt), title)
-        } else {
-            // 全部时间
-            (None, None, "全部分类统计".to_string())
-        };
-
-        let stats = db.get_hierarchical_category_stats(from_dt, to_dt).await?;
-        print_hierarchical_category_stats(&stats, &title, args.show_ids, output_format);
-        return Ok(());
+        let (from_dt, to_dt) = resolve_bounds(args)?;
+        let rows = db.get_hierarchical_category_stats(from_dt, to_dt).await?;
+        return Ok(StatsView::Hierarchical {
+            title: hierarchical_title(args)?,
+            rows,
+        });
     }
 
-    // 判断使用自定义日期范围还是月度统计
-    let use_date_range = args.from.is_some();
-
-    if use_date_range {
-        // 自定义日期范围统计
-        let from_date = parse_date(args.from.as_ref().unwrap())?;
-        let to_date = match &args.to {
-            Some(to_str) => parse_date(to_str)?,
-            None => Local::now().date_naive(),
+    // 自定义日期区间
+    if args.from.is_some() {
+        let (from_dt, to_dt) = resolve_bounds(args)?;
+        let (from_dt, to_dt) = match (from_dt, to_dt) {
+            (Some(from), Some(to)) => (from, to),
+            _ => unreachable!("有 --from 时区间一定存在"),
         };
-
-        // 验证日期范围
-        if from_date > to_date {
-            return Err(crate::error::FinanceError::Validation(
-                "起始日期不能晚于结束日期".to_string(),
-            ));
-        }
-
-        let from_dt = from_date.and_hms_opt(0, 0, 0).unwrap().and_utc();
-        let to_dt = to_date.and_hms_opt(23, 59, 59).unwrap().and_utc();
-
         let stats = db.get_stats_by_date_range(from_dt, to_dt).await?;
+        return Ok(StatsView::Period(stats));
+    }
 
-        print_period_stats(&stats, args.by_category, args.show_ids, output_format);
-    } else {
-        // 月度统计
-        let now = Local::now();
-        let (year, month) = if let Some(month_str) = args.month {
-            parse_month(&month_str)?
-        } else {
-            (now.year(), now.month())
-        };
+    // 月度统计
+    let now = Local::now();
+    let (year, month) = match &args.month {
+        Some(month_str) => parse_month(month_str)?,
+        None => (now.year(), now.month()),
+    };
+    let stats = db.get_monthly_stats(year, month).await?;
+    Ok(StatsView::Monthly(stats))
+}
 
-        let stats = db.get_monthly_stats(year, month).await?;
-
-        print_monthly_stats(&stats, args.by_category, args.show_ids, output_format);
+pub async fn execute(db: &Database, args: StatsArgs, output_format: OutputFormat) -> Result<()> {
+    match compute(db, &args).await? {
+        StatsView::Monthly(stats) => {
+            print_monthly_stats(&stats, args.by_category, args.show_ids, output_format)
+        }
+        StatsView::Period(stats) => {
+            print_period_stats(&stats, args.by_category, args.show_ids, output_format)
+        }
+        StatsView::Hierarchical { title, rows } => {
+            print_hierarchical_category_stats(&rows, &title, args.show_ids, output_format)
+        }
+        StatsView::ByAccount {
+            rows,
+            single_account,
+        } => print_account_stats(&rows, args.show_ids, single_account, output_format),
     }
 
     Ok(())
 }
-
 /// 打印月度统计结果
 fn print_monthly_stats(
     stats: &MonthlyStats,

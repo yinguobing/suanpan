@@ -1891,6 +1891,47 @@ pub enum TrendPeriod {
     Year,
 }
 
+impl TrendPeriod {
+    /// 稳定的英文标签（CLI 标题、MCP 输出共用）
+    pub fn label(&self) -> &'static str {
+        match self {
+            TrendPeriod::Day => "day",
+            TrendPeriod::Week => "week",
+            TrendPeriod::Month => "month",
+            TrendPeriod::Quarter => "quarter",
+            TrendPeriod::Year => "year",
+        }
+    }
+
+    /// 中文标签（CLI 打印用）
+    pub fn label_zh(&self) -> &'static str {
+        match self {
+            TrendPeriod::Day => "日",
+            TrendPeriod::Week => "周",
+            TrendPeriod::Month => "月",
+            TrendPeriod::Quarter => "季度",
+            TrendPeriod::Year => "年",
+        }
+    }
+}
+
+impl std::str::FromStr for TrendPeriod {
+    type Err = FinanceError;
+
+    fn from_str(period: &str) -> Result<Self> {
+        match period.trim().to_lowercase().as_str() {
+            "day" | "d" | "日" => Ok(TrendPeriod::Day),
+            "week" | "w" | "周" => Ok(TrendPeriod::Week),
+            "month" | "m" | "月" => Ok(TrendPeriod::Month),
+            "quarter" | "q" | "季度" => Ok(TrendPeriod::Quarter),
+            "year" | "y" | "年" => Ok(TrendPeriod::Year),
+            other => Err(FinanceError::Validation(format!(
+                "无效的周期类型: {other}，支持 day/week/month/quarter/year"
+            ))),
+        }
+    }
+}
+
 /// 趋势统计项
 #[derive(Debug)]
 pub struct TrendStats {

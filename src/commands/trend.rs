@@ -31,9 +31,19 @@ pub struct TrendArgs {
     pub show_ids: bool,
 }
 
-pub async fn execute(db: &Database, args: TrendArgs, output_format: OutputFormat) -> Result<()> {
-    // 解析周期类型
-    let period = parse_period(&args.period)?;
+/// 趋势数据（打印与 MCP 共用，不含任何格式化）
+pub struct TrendView {
+    pub period: TrendPeriod,
+    pub from_date: NaiveDate,
+    pub to_date: NaiveDate,
+    pub stats: Vec<TrendStats>,
+    /// 仅在 `--by-category` 时填充：(分类路径, [(周期标签, 金额)])
+    pub category_trends: Option<Vec<(String, Vec<(String, Decimal)>)>>,
+}
+
+/// 解析参数、取数，不打印
+pub async fn compute(db: &Database, args: &TrendArgs) -> Result<TrendView> {
+    let period: TrendPeriod = args.period.parse()?;
 
     // 解析日期范围
     let (from_date, to_date) = if let Some(from_str) = &args.from {
@@ -62,16 +72,36 @@ pub async fn execute(db: &Database, args: TrendArgs, output_format: OutputFormat
     let from_dt = from_date.and_hms_opt(0, 0, 0).unwrap().and_utc();
     let to_dt = to_date.and_hms_opt(23, 59, 59).unwrap().and_utc();
 
-    // 获取趋势数据
     let stats = db.get_trend_stats(period, from_dt, to_dt).await?;
 
-    // 打印趋势表
-    print_trend_stats(&stats, &period, from_date, to_date, output_format);
+    let category_trends = if args.by_category {
+        Some(db.get_category_trend_stats(period, from_dt, to_dt).await?)
+    } else {
+        None
+    };
 
-    // 如果按分类展示
-    if args.by_category {
-        let category_trends = db.get_category_trend_stats(period, from_dt, to_dt).await?;
-        print_category_trends(&category_trends, &period, args.show_ids, output_format);
+    Ok(TrendView {
+        period,
+        from_date,
+        to_date,
+        stats,
+        category_trends,
+    })
+}
+
+pub async fn execute(db: &Database, args: TrendArgs, output_format: OutputFormat) -> Result<()> {
+    let view = compute(db, &args).await?;
+
+    print_trend_stats(
+        &view.stats,
+        &view.period,
+        view.from_date,
+        view.to_date,
+        output_format,
+    );
+
+    if let Some(category_trends) = &view.category_trends {
+        print_category_trends(category_trends, &view.period, args.show_ids, output_format);
     }
 
     Ok(())
@@ -315,20 +345,5 @@ fn format_net(net: Decimal) -> String {
         format!("+¥{}", net)
     } else {
         format!("-¥{}", net.abs())
-    }
-}
-
-/// 解析周期类型
-fn parse_period(period: &str) -> Result<TrendPeriod> {
-    match period.to_lowercase().as_str() {
-        "day" | "d" | "日" => Ok(TrendPeriod::Day),
-        "week" | "w" | "周" => Ok(TrendPeriod::Week),
-        "month" | "m" | "月" => Ok(TrendPeriod::Month),
-        "quarter" | "q" | "季度" => Ok(TrendPeriod::Quarter),
-        "year" | "y" | "年" => Ok(TrendPeriod::Year),
-        _ => Err(crate::error::FinanceError::Validation(format!(
-            "无效的周期类型: {}，支持 day/week/month/quarter/year",
-            period
-        ))),
     }
 }

@@ -42,7 +42,7 @@ pub struct AddArgs {
     pub tag: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum TxTypeArg {
     Expense,
     Income,
@@ -78,18 +78,35 @@ impl From<TxTypeArg> for TxType {
     }
 }
 
-pub async fn execute(db: &Database, args: AddArgs, output_format: OutputFormat) -> Result<()> {
-    let tx_type: TxType = args.tx_type.into();
+impl From<TxType> for TxTypeArg {
+    fn from(tx_type: TxType) -> Self {
+        match tx_type {
+            TxType::Expense => TxTypeArg::Expense,
+            TxType::Income => TxTypeArg::Income,
+            TxType::Transfer => TxTypeArg::Transfer,
+            TxType::DebtChange => TxTypeArg::DebtChange,
+            TxType::CreditChange => TxTypeArg::CreditChange,
+        }
+    }
+}
+
+impl From<&TxTypeArg> for TxType {
+    fn from(arg: &TxTypeArg) -> Self {
+        (*arg).into()
+    }
+}
+
+/// 落库，不打印（CLI 与 MCP 共用）
+pub async fn create(db: &Database, args: &AddArgs) -> Result<Transaction> {
+    let tx_type: TxType = (&args.tx_type).into();
 
     // 查找或创建来源账户
     let account_from = db.find_or_create_account_by_name(&args.from).await?;
 
     // 查找或创建去向账户（可选）
-    let account_to_id = if let Some(to_name) = args.to {
-        let account_to = db.find_or_create_account_by_name(&to_name).await?;
-        Some(account_to.id)
-    } else {
-        None
+    let account_to_id = match args.to.as_deref() {
+        Some(to_name) => Some(db.find_or_create_account_by_name(to_name).await?.id),
+        None => None,
     };
 
     // 查找或创建分类
@@ -97,23 +114,27 @@ pub async fn execute(db: &Database, args: AddArgs, output_format: OutputFormat) 
 
     // 查找或创建标签
     let mut tag_ids = Vec::new();
-    for tag_name in args.tag {
-        let tag = db.find_or_create_tag_by_name(&tag_name).await?;
+    for tag_name in &args.tag {
+        let tag = db.find_or_create_tag_by_name(tag_name).await?;
         tag_ids.push(tag.id);
     }
 
     let transaction = Transaction::new(
         args.amount,
-        args.currency,
+        args.currency.clone(),
         tx_type,
         account_from.id,
         account_to_id,
         category.id,
-        args.description,
+        args.description.clone(),
     )
     .with_tag_ids(tag_ids);
 
-    let created = db.create_transaction(transaction).await?;
+    db.create_transaction(transaction).await
+}
+
+pub async fn execute(db: &Database, args: AddArgs, output_format: OutputFormat) -> Result<()> {
+    let created = create(db, &args).await?;
 
     match output_format {
         OutputFormat::Machine => {

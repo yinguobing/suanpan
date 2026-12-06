@@ -1,11 +1,13 @@
 //! 内置 MCP server（stdio）
 //!
 //! `suanpan mcp` 把账务能力以 MCP 工具的形式暴露给智能体。设计原则和 CLI 一致：
-//! **精确计算留在 Rust 里**，工具只做三件事——校验参数、取锁、把数据库层的
-//! 结构化结果原样交出去。工具名/参数与 DSH 里那版 Node 包装器保持一致。
+//! **精确计算留在 Rust 里**，工具只做三件事——校验参数、取锁、把结果原样交出去。
+//!
+//! 每个工具都复用 `commands::*` 里的取数/落库函数（2026-12-06 起这些函数都拆成了
+//! 「算」与「印」两半），所以 MCP 和 CLI 的口径天然一致，不存在两边各写一套逻辑。
 //!
 //! 为什么每次调用都重新打开数据库：
-//! 1. 嵌入式 SurrealKV 没有跨进程写保护，多进程同时写会踩坏数据（实测见 `src/lock.rs`）；
+//! 1. 嵌入式 SurrealKV 没有跨进程写保护，多进程同时写会踩坏数据（见 `src/lock.rs`）；
 //! 2. 常驻连接会让别的进程写入后这里读到旧数据；
 //! 3. 打开一次约 0.9s，对工具调用来说可以接受。
 
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{DateTime, Local, Utc};
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::schemars::{self, JsonSchema};
 use rmcp::transport::stdio;
@@ -23,14 +25,19 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize, Serializer};
 use surrealdb::Datetime;
 
-use crate::db::surreal::{Database, PeriodStats, TrendPeriod};
+use crate::commands::{
+    add as add_cmd, compare as compare_cmd, list as list_cmd, stats as stats_cmd,
+    trend as trend_cmd,
+};
+use crate::db::surreal::Database;
 use crate::error::FinanceError;
 use crate::lock::{LedgerLock, LockMode};
-use crate::models::{Account, AccountType, CategoryRecord, Transaction, TxType};
-use crate::time::{current_month_bounds, month_bounds, parse_month, resolve_range};
+use crate::models::{Account, AccountType, CategoryRecord, TxType};
 
 /// 取锁最长等待：工具调用就在等这个，不能太长
 const LOCK_WAIT: Duration = Duration::from_secs(3);
+
+// ============================================================ 基础类型
 
 /// 金额：内部 Decimal，序列化成 JSON 数字（保留十进制精度，不经过 f64）
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +69,11 @@ impl JsonSchema for Money {
     }
 }
 
+/// 计数/层级的 schema：整数但不带 format（有的客户端不认识 "uint"）
+fn unsigned_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "integer", "minimum": 0 })
+}
+
 /// f64（JSON 数字）→ Decimal，按字面值转换避免二进制误差
 fn money_from_f64(value: f64) -> Result<Decimal, String> {
     Decimal::from_str(&format!("{value}")).map_err(|e| format!("金额格式错误：{value}（{e}）"))
@@ -83,6 +95,33 @@ fn local_rfc3339(dt: &Datetime) -> String {
     let sql_dt: surrealdb::sql::Datetime = dt.to_owned().into_inner();
     let utc: DateTime<Utc> = sql_dt.into();
     utc.with_timezone(&Local).to_rfc3339()
+}
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+fn parse_tx_type(value: Option<&str>) -> Result<TxType, String> {
+    match value {
+        None => Ok(TxType::Expense),
+        Some(s) => TxType::from_str(s).map_err(err),
+    }
+}
+
+fn parse_account_type(value: Option<&str>) -> Result<AccountType, String> {
+    match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("e-wallet") | Some("ewallet") | Some("电子钱包") => {
+            Ok(AccountType::EWallet)
+        }
+        Some("bank-card") | Some("bankcard") | Some("银行卡") => Ok(AccountType::BankCard),
+        Some("cash") | Some("现金") => Ok(AccountType::Cash),
+        Some("investment") | Some("投资") | Some("投资理财") => Ok(AccountType::Investment),
+        Some("credit") | Some("信用卡") => Ok(AccountType::Credit),
+        Some("other") | Some("其他") => Ok(AccountType::Other),
+        Some(other) => Err(format!(
+            "未知的账户类型：{other}（可选 bank-card / e-wallet / cash / investment / credit / other）"
+        )),
+    }
 }
 
 // ============================================================ 输出结构
@@ -310,7 +349,7 @@ pub struct AddTransactionArgs {
     /// 货币，缺省 CNY
     #[serde(default)]
     pub currency: Option<String>,
-    /// 标签，可多个
+    /// 标签，可多个（不存在会自动创建）
     #[serde(default)]
     pub tags: Vec<String>,
 }
@@ -447,61 +486,6 @@ pub struct SuanpanServer {
     data_dir: PathBuf,
 }
 
-/// 计数/层级的 schema：整数但不带 format（有的客户端不认识 "uint"）
-fn unsigned_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": "integer", "minimum": 0 })
-}
-
-fn err<E: std::fmt::Display>(e: E) -> String {
-    e.to_string()
-}
-
-fn parse_tx_type(value: Option<&str>) -> Result<TxType, String> {
-    match value {
-        None => Ok(TxType::Expense),
-        Some(s) => TxType::from_str(s).map_err(err),
-    }
-}
-
-fn parse_account_type(value: Option<&str>) -> Result<AccountType, String> {
-    match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        None | Some("") | Some("e-wallet") | Some("ewallet") | Some("电子钱包") => {
-            Ok(AccountType::EWallet)
-        }
-        Some("bank-card") | Some("bankcard") | Some("银行卡") => Ok(AccountType::BankCard),
-        Some("cash") | Some("现金") => Ok(AccountType::Cash),
-        Some("investment") | Some("投资") | Some("投资理财") => Ok(AccountType::Investment),
-        Some("credit") | Some("信用卡") => Ok(AccountType::Credit),
-        Some("other") | Some("其他") => Ok(AccountType::Other),
-        Some(other) => Err(format!(
-            "未知的账户类型：{other}（可选 bank-card / e-wallet / cash / investment / credit / other）"
-        )),
-    }
-}
-
-fn parse_trend_period(value: Option<&str>) -> Result<TrendPeriod, String> {
-    match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        None | Some("") | Some("month") | Some("月") => Ok(TrendPeriod::Month),
-        Some("day") | Some("日") => Ok(TrendPeriod::Day),
-        Some("week") | Some("周") => Ok(TrendPeriod::Week),
-        Some("quarter") | Some("季度") => Ok(TrendPeriod::Quarter),
-        Some("year") | Some("年") => Ok(TrendPeriod::Year),
-        Some(other) => Err(format!(
-            "未知的周期：{other}（day/week/month/quarter/year）"
-        )),
-    }
-}
-
-fn period_label(period: &TrendPeriod) -> &'static str {
-    match period {
-        TrendPeriod::Day => "day",
-        TrendPeriod::Week => "week",
-        TrendPeriod::Month => "month",
-        TrendPeriod::Quarter => "quarter",
-        TrendPeriod::Year => "year",
-    }
-}
-
 /// 账户 ID → 名称、分类 ID → 完整路径
 struct Names {
     accounts: HashMap<String, String>,
@@ -542,20 +526,6 @@ impl Names {
     }
 }
 
-fn tx_out(tx: &Transaction, names: &Names) -> TxOut {
-    TxOut {
-        id: short_id(&tx.id),
-        time: local_rfc3339(&tx.timestamp),
-        tx_type: tx.tx_type.to_string(),
-        amount: Money(tx.amount),
-        currency: tx.currency.clone(),
-        account: names.account(&tx.account_from_id),
-        to: tx.account_to_id.as_deref().map(|id| names.account(id)),
-        category: names.category(&tx.category_id),
-        note: tx.description.clone(),
-    }
-}
-
 fn account_out(account: &Account) -> AccountOut {
     AccountOut {
         id: clean_id(&account.id),
@@ -576,12 +546,14 @@ fn category_out(category: &CategoryRecord) -> CategoryOut {
 
 /// 把扁平分类列表渲染成缩进树
 fn render_tree(categories: &[CategoryRecord]) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    for category in categories {
-        let indent = "  ".repeat(category.level.saturating_sub(1) as usize);
-        lines.push(format!("{indent}{}", category.name));
-    }
-    lines.join("\n")
+    categories
+        .iter()
+        .map(|category| {
+            let indent = "  ".repeat(category.level.saturating_sub(1) as usize);
+            format!("{indent}{}", category.name)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn stats_out(
@@ -614,12 +586,27 @@ fn bucket_out(label: String, income: Decimal, expense: Decimal, count: usize) ->
     }
 }
 
-fn pct(delta: Decimal, base: Decimal) -> String {
-    if base.is_zero() {
-        return "-".to_string();
+fn flatten_category_stats(
+    rows: &[crate::db::surreal::HierarchicalCategoryStats],
+) -> Vec<CategoryStatOut> {
+    let mut out = Vec::new();
+    fn walk(row: &crate::db::surreal::HierarchicalCategoryStats, out: &mut Vec<CategoryStatOut>) {
+        out.push(CategoryStatOut {
+            id: clean_id(&row.category_id),
+            path: row.full_path.clone(),
+            level: row.level,
+            direct: Money(row.direct_amount),
+            total: Money(row.total_amount),
+            percentage: Money(row.percentage),
+        });
+        for child in &row.children {
+            walk(child, out);
+        }
     }
-    let rate = (delta / base) * Decimal::from(100);
-    format!("{:.1}%", rate)
+    for row in rows {
+        walk(row, &mut out);
+    }
+    out
 }
 
 impl SuanpanServer {
@@ -647,7 +634,7 @@ impl SuanpanServer {
 impl SuanpanServer {
     #[tool(
         name = "suanpan_add_transaction",
-        description = "记一笔。支出/收入金额传正数（CLI 负责方向），退款可传负数。transfer 必须同时给 from 和 to。分类用「一级/二级」，缺省「其他」。账户不存在会自动创建。"
+        description = "记一笔。支出/收入金额传正数（CLI 负责方向），退款可传负数。transfer 必须同时给 from 和 to。分类用「一级/二级」，缺省「其他」。账户/分类/标签不存在时会自动创建。"
     )]
     async fn add_transaction(
         &self,
@@ -655,65 +642,29 @@ impl SuanpanServer {
     ) -> Result<Json<CreatedTransactionOut>, String> {
         let amount = money_from_f64(args.amount)?;
         let tx_type = parse_tx_type(args.tx_type.as_deref())?;
-        let category_path = args
-            .category
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("其他");
 
         if tx_type == TxType::Transfer && args.to.is_none() {
             return Err("转账必须同时给 from 和 to".to_string());
         }
 
-        let (db, _lock) = self.open(LockMode::Write, "mcp:add_transaction").await?;
-
-        let account_from = db
-            .find_or_create_account_by_name(&args.from)
-            .await
-            .map_err(err)?;
-        let account_to = match args.to.as_deref() {
-            Some(name) => Some(
-                db.find_or_create_account_by_name(name)
-                    .await
-                    .map_err(err)?
-                    .id,
-            ),
-            None => None,
-        };
-        let category = db
-            .find_or_create_category_by_path(category_path)
-            .await
-            .map_err(err)?;
-
-        let mut tx = Transaction::new(
+        // 与 CLI 共用落库逻辑（账户/分类/标签自动建）
+        let add_args = add_cmd::AddArgs {
             amount,
-            args.currency.clone().unwrap_or_else(|| "CNY".to_string()),
-            tx_type,
-            account_from.id.clone(),
-            account_to.clone(),
-            category.id.clone(),
-            args.description.clone(),
-        );
-        if !args.tags.is_empty() {
-            // 标签暂不自动建，只接受已存在的标签名
-            let existing = db.list_tags().await.map_err(err)?;
-            let lookup: HashMap<String, String> =
-                existing.into_iter().map(|t| (t.name, t.id)).collect();
-            let mut ids = Vec::new();
-            for name in &args.tags {
-                match lookup.get(name) {
-                    Some(id) => ids.push(id.clone()),
-                    None => {
-                        return Err(format!(
-                            "标签不存在：{name}（CLI 里用 suanpan tag add 创建）"
-                        ))
-                    }
-                }
-            }
-            tx.tag_ids = ids;
-        }
+            tx_type: tx_type.into(),
+            from: args.from.clone(),
+            to: args.to.clone(),
+            category: args
+                .category
+                .clone()
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or_else(|| "其他".to_string()),
+            description: args.description.clone(),
+            currency: args.currency.clone().unwrap_or_else(|| "CNY".to_string()),
+            tag: args.tags.clone(),
+        };
 
-        let created = db.create_transaction(tx).await.map_err(err)?;
+        let (db, _lock) = self.open(LockMode::Write, "mcp:add_transaction").await?;
+        let created = add_cmd::create(&db, &add_args).await.map_err(err)?;
         let names = Names::load(&db).await?;
 
         Ok(Json(CreatedTransactionOut {
@@ -727,47 +678,76 @@ impl SuanpanServer {
             to: created.account_to_id.as_deref().map(|id| names.account(id)),
             category: names
                 .category(&created.category_id)
-                .unwrap_or_else(|| category_path.to_string()),
+                .unwrap_or_else(|| add_args.category.clone()),
             note: created.description.clone(),
         }))
     }
 
     #[tool(
         name = "suanpan_list_transactions",
-        description = "按日期/账户/分类/金额/关键词筛选交易，默认最近 20 条。返回结构化数组（金额是十进制精确值）。"
+        description = "按日期/账户/分类/金额/关键词筛选交易，默认最近 20 条。返回结构化数组（金额是十进制精确值），筛选口径与 CLI 一致。"
     )]
     async fn list_transactions(
         &self,
         Parameters(args): Parameters<ListTransactionsArgs>,
     ) -> Result<Json<ListOut>, String> {
-        let limit = args.limit.unwrap_or(20).clamp(1, 2000) as usize;
-        let min = match args.min_amount {
-            Some(v) => Some(money_from_f64(v)?),
-            None => None,
-        };
-        let max = match args.max_amount {
-            Some(v) => Some(money_from_f64(v)?),
-            None => None,
+        let list_args = list_cmd::ListArgs {
+            limit: args.limit.unwrap_or(20).clamp(1, 2000) as usize,
+            from: args.from.clone(),
+            to: args.to.clone(),
+            category: args.category.clone(),
+            tx_type: args.tx_type.clone(),
+            account: args.account.clone(),
+            search: args.search.clone(),
+            min_amount: match args.min_amount {
+                Some(v) => Some(money_from_f64(v)?),
+                None => None,
+            },
+            max_amount: match args.max_amount {
+                Some(v) => Some(money_from_f64(v)?),
+                None => None,
+            },
+            show_ids: false,
+            format: list_cmd::OutputFormatArg::Table,
+            output: None,
         };
 
         let (db, _lock) = self.open(LockMode::Read, "mcp:list_transactions").await?;
-        let txs = db
-            .query_transactions(
-                args.from.as_deref(),
-                args.to.as_deref(),
-                args.category.as_deref(),
-                args.tx_type.as_deref(),
-                args.account.as_deref(),
-                args.search.as_deref(),
-                min,
-                max,
-                Some(limit),
-            )
+        let view = list_cmd::compute(&db, &list_args).await.map_err(err)?;
+        // CLI 的 list 打印分类叶子名，MCP 统一给完整路径，和 add/update 的输出对齐
+        let category_paths: HashMap<String, String> = db
+            .list_categories()
             .await
-            .map_err(err)?;
-        let names = Names::load(&db).await?;
+            .map_err(err)?
+            .into_iter()
+            .map(|c| (c.id, c.full_path))
+            .collect();
 
-        let transactions: Vec<TxOut> = txs.iter().map(|tx| tx_out(tx, &names)).collect();
+        let transactions: Vec<TxOut> = view
+            .transactions
+            .iter()
+            .map(|tx| TxOut {
+                id: short_id(&tx.id),
+                time: local_rfc3339(&tx.timestamp),
+                tx_type: tx.tx_type.to_string(),
+                amount: Money(tx.amount),
+                currency: tx.currency.clone(),
+                account: view
+                    .account_names
+                    .get(&tx.account_from_id)
+                    .cloned()
+                    .unwrap_or_else(|| tx.account_from_id.clone()),
+                to: tx.account_to_id.as_deref().map(|id| {
+                    view.account_names
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| id.to_string())
+                }),
+                category: category_paths.get(&tx.category_id).cloned(),
+                note: tx.description.clone(),
+            })
+            .collect();
+
         Ok(Json(ListOut {
             ok: true,
             action: "list_transactions".into(),
@@ -778,92 +758,80 @@ impl SuanpanServer {
 
     #[tool(
         name = "suanpan_stats",
-        description = "区间收支合计。可用 month（YYYY-MM）或 from+to（同时给，含结束当天）；by_category / by_account 追加明细。"
+        description = "区间收支合计。可用 month（YYYY-MM）或 from+to（同时给，含结束当天）；by_category / by_account 追加明细。区间口径与 CLI 一致。"
     )]
     async fn stats(
         &self,
         Parameters(args): Parameters<StatsArgs>,
     ) -> Result<Json<StatsOut>, String> {
-        let (db, _lock) = self.open(LockMode::Read, "mcp:stats").await?;
-
-        let has_range = args.from.is_some() || args.to.is_some();
-        let mut out = if let Some(month) = args.month.as_deref().filter(|m| !m.is_empty()) {
-            let (year, month) = parse_month(month).map_err(err)?;
-            let stats = db.get_monthly_stats(year, month).await.map_err(err)?;
-            stats_out(
-                format!("{year}-{month:02}"),
-                stats.total_income,
-                stats.total_expense,
-                stats.net,
-                stats.transaction_count,
-            )
-        } else if has_range {
-            let (from, to) =
-                resolve_range(None, args.from.as_deref(), args.to.as_deref()).map_err(err)?;
-            let (from, to) = match (from, to) {
-                (Some(f), Some(t)) => (f, t),
-                _ => return Err("from 与 to 要同时给（或用 month）".to_string()),
-            };
-            let stats: PeriodStats = db.get_stats_by_date_range(from, to).await.map_err(err)?;
-            stats_out(
-                format!("{}-{}", from.format("%Y-%m-%d"), to.format("%Y-%m-%d")),
-                stats.total_income,
-                stats.total_expense,
-                stats.net,
-                stats.transaction_count,
-            )
-        } else {
-            let (from, to) = current_month_bounds().map_err(err)?;
-            let stats = db.get_stats_by_date_range(from, to).await.map_err(err)?;
-            stats_out(
-                from.format("%Y-%m").to_string(),
-                stats.total_income,
-                stats.total_expense,
-                stats.net,
-                stats.transaction_count,
-            )
+        let base = stats_cmd::StatsArgs {
+            month: args.month.clone(),
+            from: args.from.clone(),
+            to: args.to.clone(),
+            by_category: false,
+            by_account: false,
+            account: None,
+            show_ids: false,
         };
 
-        // 区间口径统一成半开区间 [from, to)
-        let (range_from, range_to) =
-            if let Some(month) = args.month.as_deref().filter(|m| !m.is_empty()) {
-                let (year, month) = parse_month(month).map_err(err)?;
-                month_bounds(year, month).map_err(err)?
-            } else if has_range {
-                let (from, to) =
-                    resolve_range(None, args.from.as_deref(), args.to.as_deref()).map_err(err)?;
-                match (from, to) {
-                    (Some(f), Some(t)) => (f, t),
-                    _ => return Err("from 与 to 要同时给（或用 month）".to_string()),
-                }
-            } else {
-                current_month_bounds().map_err(err)?
-            };
+        let (db, _lock) = self.open(LockMode::Read, "mcp:stats").await?;
+
+        // 汇总（与 CLI 同一套区间口径）
+        let mut out = match stats_cmd::compute(&db, &base).await.map_err(err)? {
+            stats_cmd::StatsView::Monthly(stats) => stats_out(
+                format!("{}-{:02}", stats.year, stats.month),
+                stats.total_income,
+                stats.total_expense,
+                stats.net,
+                stats.transaction_count,
+            ),
+            stats_cmd::StatsView::Period(stats) => stats_out(
+                format!(
+                    "{}-{}",
+                    stats.from.format("%Y-%m-%d"),
+                    stats.to.format("%Y-%m-%d")
+                ),
+                stats.total_income,
+                stats.total_expense,
+                stats.net,
+                stats.transaction_count,
+            ),
+            _ => return Err("统计参数组合异常".to_string()),
+        };
 
         if args.by_category {
-            let rows = db
-                .get_hierarchical_category_stats(Some(range_from), Some(range_to))
-                .await
-                .map_err(err)?;
-            out.by_category = flatten_category_stats(&rows);
+            let cat_args = stats_cmd::StatsArgs {
+                by_category: true,
+                ..base.clone()
+            };
+            if let stats_cmd::StatsView::Hierarchical { rows, .. } =
+                stats_cmd::compute(&db, &cat_args).await.map_err(err)?
+            {
+                out.by_category = flatten_category_stats(&rows);
+            }
         }
 
         if args.by_account || args.account.is_some() {
-            let rows = db
-                .get_stats_by_account(args.account.as_deref(), Some(range_from), Some(range_to))
-                .await
-                .map_err(err)?;
-            out.by_account = rows
-                .into_iter()
-                .map(|row| AccountStatOut {
-                    id: clean_id(&row.account_id),
-                    name: row.account_name,
-                    income: Money(row.total_income),
-                    expense: Money(row.total_expense),
-                    net: Money(row.net_flow),
-                    count: row.transaction_count,
-                })
-                .collect();
+            let acc_args = stats_cmd::StatsArgs {
+                by_account: true,
+                account: args.account.clone(),
+                ..base.clone()
+            };
+            if let stats_cmd::StatsView::ByAccount { rows, .. } =
+                stats_cmd::compute(&db, &acc_args).await.map_err(err)?
+            {
+                out.by_account = rows
+                    .into_iter()
+                    .map(|row| AccountStatOut {
+                        id: clean_id(&row.account_id),
+                        name: row.account_name,
+                        income: Money(row.total_income),
+                        expense: Money(row.total_expense),
+                        net: Money(row.net_flow),
+                        count: row.transaction_count,
+                    })
+                    .collect();
+            }
         }
 
         Ok(Json(out))
@@ -871,36 +839,33 @@ impl SuanpanServer {
 
     #[tool(
         name = "suanpan_trend",
-        description = "按 day/week/month/quarter/year 聚合收支趋势，返回分桶数组和总计。不传区间时默认最近 12 个月。"
+        description = "按 day/week/month/quarter/year 聚合收支趋势，返回分桶数组和总计。不传区间时与 CLI 一致，默认最近 6 个月。"
     )]
     async fn trend(
         &self,
         Parameters(args): Parameters<TrendArgs>,
     ) -> Result<Json<TrendOut>, String> {
-        let period = parse_trend_period(args.period.as_deref())?;
-        let (from, to) =
-            match resolve_range(None, args.from.as_deref(), args.to.as_deref()).map_err(err)? {
-                (Some(from), Some(to)) => (from, to),
-                (None, None) => default_trend_range(),
-                _ => return Err("from 与 to 要同时给".to_string()),
-            };
+        let trend_args = trend_cmd::TrendArgs {
+            period: args.period.clone().unwrap_or_else(|| "month".to_string()),
+            from: args.from.clone(),
+            to: args.to.clone(),
+            by_category: false,
+            show_ids: false,
+        };
 
         let (db, _lock) = self.open(LockMode::Read, "mcp:trend").await?;
-        // get_trend_stats 用闭区间 timestamp <= to，把半开区间的 to 退 1 秒
-        let inclusive_to = to - chrono::Duration::seconds(1);
-        let rows = db
-            .get_trend_stats(period, from, inclusive_to)
-            .await
-            .map_err(err)?;
+        let view = trend_cmd::compute(&db, &trend_args).await.map_err(err)?;
 
-        let mut buckets = Vec::with_capacity(rows.len());
-        let (mut income, mut expense, mut count) = (Decimal::ZERO, Decimal::ZERO, 0usize);
-        for row in rows {
+        let mut income = Decimal::ZERO;
+        let mut expense = Decimal::ZERO;
+        let mut count = 0usize;
+        let mut buckets = Vec::with_capacity(view.stats.len());
+        for row in &view.stats {
             income += row.income;
             expense += row.expense;
             count += row.transaction_count;
             buckets.push(bucket_out(
-                row.period_label,
+                row.period_label.clone(),
                 row.income,
                 row.expense,
                 row.transaction_count,
@@ -910,9 +875,9 @@ impl SuanpanServer {
         Ok(Json(TrendOut {
             ok: true,
             action: "trend".into(),
-            period: period_label(&period).into(),
-            from: from.format("%Y-%m-%d").to_string(),
-            to: to.format("%Y-%m-%d").to_string(),
+            period: view.period.label().to_string(),
+            from: view.from_date.to_string(),
+            to: view.to_date.to_string(),
             buckets,
             total: bucket_out("总计".into(), income, expense, count),
         }))
@@ -920,51 +885,48 @@ impl SuanpanServer {
 
     #[tool(
         name = "suanpan_compare",
-        description = "某月的环比（与上月）/ 同比（与去年同月）对比。compare_type 可选 mom / yoy / both。"
+        description = "某月的环比（与上月）/ 同比（与去年同月）对比。compare_type 可选 mom / yoy / both，数值口径与 CLI 一致。"
     )]
     async fn compare(
         &self,
         Parameters(args): Parameters<CompareArgs>,
     ) -> Result<Json<CompareOut>, String> {
-        let (year, month) = parse_month(&args.month).map_err(err)?;
-        let mode = args
-            .compare_type
-            .as_deref()
-            .unwrap_or("both")
-            .to_ascii_lowercase();
-        let want_mom = mode != "yoy";
-        let want_yoy = mode != "mom";
+        let compare_args = compare_cmd::CompareArgs {
+            month: args.month.clone(),
+            compare_type: args
+                .compare_type
+                .clone()
+                .unwrap_or_else(|| "both".to_string()),
+        };
 
         let (db, _lock) = self.open(LockMode::Read, "mcp:compare").await?;
+        let view = compare_cmd::compute(&db, &compare_args)
+            .await
+            .map_err(err)?;
 
-        let current = db.get_monthly_stats(year, month).await.map_err(err)?;
-        let (prev_year, prev_month) = if month == 1 {
-            (year - 1, 12)
-        } else {
-            (year, month - 1)
+        let to_rows = |pair: &Option<((i32, u32), crate::db::surreal::PeriodStats)>| {
+            pair.as_ref()
+                .map(|(_, base)| {
+                    compare_cmd::comparison_values(&view.target, base)
+                        .into_iter()
+                        .map(|(item, current, previous, delta, pct)| CompareRow {
+                            item: item.to_string(),
+                            current: Money(current),
+                            previous: Money(previous),
+                            delta: Money(delta),
+                            rate: format!("{pct}%"),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
         };
-        let same_month_last_year = db.get_monthly_stats(year - 1, month).await.map_err(err)?;
-
-        let mut mom = Vec::new();
-        let mut yoy = Vec::new();
-
-        if want_mom {
-            let previous = db
-                .get_monthly_stats(prev_year, prev_month)
-                .await
-                .map_err(err)?;
-            mom = compare_rows(&current, &previous);
-        }
-        if want_yoy {
-            yoy = compare_rows(&current, &same_month_last_year);
-        }
 
         Ok(Json(CompareOut {
             ok: true,
             action: "compare".into(),
-            month: format!("{year}-{month:02}"),
-            mom,
-            yoy,
+            month: format!("{}-{:02}", view.year, view.month),
+            mom: to_rows(&view.mom),
+            yoy: to_rows(&view.yoy),
         }))
     }
 
@@ -991,7 +953,7 @@ impl SuanpanServer {
 
     #[tool(
         name = "suanpan_add_account",
-        description = "新建账户。account_type 可选 bank-card / e-wallet / cash / investment / credit / other。"
+        description = "新建账户。account_type 可选 bank-card / e-wallet / cash / investment / credit / other。同名账户已存在时直接返回它。"
     )]
     async fn add_account(
         &self,
@@ -1004,7 +966,7 @@ impl SuanpanServer {
             return Ok(Json(AccountCreatedOut {
                 ok: true,
                 action: "add_account".into(),
-                id: existing.id,
+                id: clean_id(&existing.id),
                 name: existing.name,
                 account_type: existing.account_type.to_string(),
             }));
@@ -1019,7 +981,7 @@ impl SuanpanServer {
         Ok(Json(AccountCreatedOut {
             ok: true,
             action: "add_account".into(),
-            id: created.id,
+            id: clean_id(&created.id),
             name: created.name,
             account_type: created.account_type.to_string(),
         }))
@@ -1027,7 +989,7 @@ impl SuanpanServer {
 
     #[tool(
         name = "suanpan_categories",
-        description = "查看分类：mode=tree 看层级，mode=list 看完整路径与 ID。记账用的分类路径必须是这里已存在的。"
+        description = "查看分类：mode=tree 看层级，mode=list 看完整路径与 ID。记账用的分类路径必须是这里已存在的（或会被自动创建）。"
     )]
     async fn categories(
         &self,
@@ -1079,7 +1041,7 @@ impl SuanpanServer {
 
     #[tool(
         name = "suanpan_update_transaction",
-        description = "按短 ID（12 位）更新交易；只传要改的字段。tags 会覆盖原标签。"
+        description = "按短 ID（12 位）更新交易；只传要改的字段。tags 会覆盖原标签（不存在会自动创建）。"
     )]
     async fn update_transaction(
         &self,
@@ -1116,15 +1078,9 @@ impl SuanpanServer {
             update.currency = Some(currency);
         }
         if let Some(tags) = args.tags.clone() {
-            let existing = db.list_tags().await.map_err(err)?;
-            let lookup: HashMap<String, String> =
-                existing.into_iter().map(|t| (t.name, t.id)).collect();
-            let mut ids = Vec::new();
+            let mut ids = Vec::with_capacity(tags.len());
             for name in &tags {
-                match lookup.get(name) {
-                    Some(id) => ids.push(id.clone()),
-                    None => return Err(format!("标签不存在：{name}")),
-                }
+                ids.push(db.find_or_create_tag_by_name(name).await.map_err(err)?.id);
             }
             update.tag_ids = Some(ids);
         }
@@ -1136,7 +1092,17 @@ impl SuanpanServer {
             ok: true,
             action: "update_transaction".into(),
             id: args.id,
-            transaction: updated.as_ref().map(|tx| tx_out(tx, &names)),
+            transaction: updated.as_ref().map(|tx| TxOut {
+                id: short_id(&tx.id),
+                time: local_rfc3339(&tx.timestamp),
+                tx_type: tx.tx_type.to_string(),
+                amount: Money(tx.amount),
+                currency: tx.currency.clone(),
+                account: names.account(&tx.account_from_id),
+                to: tx.account_to_id.as_deref().map(|id| names.account(id)),
+                category: names.category(&tx.category_id),
+                note: tx.description.clone(),
+            }),
         }))
     }
 
@@ -1166,74 +1132,6 @@ impl SuanpanServer {
     }
 }
 
-fn flatten_category_stats(
-    rows: &[crate::db::surreal::HierarchicalCategoryStats],
-) -> Vec<CategoryStatOut> {
-    let mut out = Vec::new();
-    fn walk(row: &crate::db::surreal::HierarchicalCategoryStats, out: &mut Vec<CategoryStatOut>) {
-        out.push(CategoryStatOut {
-            id: clean_id(&row.category_id),
-            path: row.full_path.clone(),
-            level: row.level,
-            direct: Money(row.direct_amount),
-            total: Money(row.total_amount),
-            percentage: Money(row.percentage),
-        });
-        for child in &row.children {
-            walk(child, out);
-        }
-    }
-    for row in rows {
-        walk(row, &mut out);
-    }
-    out
-}
-
-fn compare_rows(
-    current: &crate::db::surreal::MonthlyStats,
-    previous: &crate::db::surreal::MonthlyStats,
-) -> Vec<CompareRow> {
-    let rows = [
-        ("收入", current.total_income, previous.total_income),
-        ("支出", current.total_expense, previous.total_expense),
-        ("净收支", current.net, previous.net),
-    ];
-    let mut out: Vec<CompareRow> = rows
-        .iter()
-        .map(|(item, cur, prev)| CompareRow {
-            item: (*item).to_string(),
-            current: Money(*cur),
-            previous: Money(*prev),
-            delta: Money(*cur - *prev),
-            rate: pct(*cur - *prev, *prev),
-        })
-        .collect();
-
-    let count_delta = current.transaction_count as i64 - previous.transaction_count as i64;
-    out.push(CompareRow {
-        item: "交易笔数".to_string(),
-        current: Money(Decimal::from(current.transaction_count as i64)),
-        previous: Money(Decimal::from(previous.transaction_count as i64)),
-        delta: Money(Decimal::from(count_delta)),
-        rate: pct(
-            Decimal::from(count_delta),
-            Decimal::from(previous.transaction_count as i64),
-        ),
-    });
-    out
-}
-
-/// 默认趋势区间：最近 12 个月（含当月）
-fn default_trend_range() -> (DateTime<Utc>, DateTime<Utc>) {
-    let now = Local::now();
-    let (_, end) = month_bounds(now.year(), now.month()).expect("当月一定合法");
-    let total = now.year() as i64 * 12 + now.month0() as i64 - 11;
-    let year = total.div_euclid(12) as i32;
-    let month = total.rem_euclid(12) as u32 + 1;
-    let (from, _) = month_bounds(year, month).expect("月份一定合法");
-    (from, end)
-}
-
 #[tool_handler(
     router = self.tool_router,
     name = "suanpan",
@@ -1252,11 +1150,12 @@ impl SuanpanServer {
 }
 
 /// 供 CLI 调用：`suanpan mcp`
-pub async fn run(data_dir: &Path) -> crate::error::Result<()> {
-    // 启动前先确认数据目录可用、能打开库；真正的锁在每次工具调用时取
+pub async fn run(data_dir: &Path) -> FinanceErrorResult<()> {
     let server = SuanpanServer::new(data_dir);
     server
         .serve_stdio()
         .await
         .map_err(|e| FinanceError::Unknown(format!("MCP server 异常退出：{e}")))
 }
+
+type FinanceErrorResult<T> = std::result::Result<T, FinanceError>;

@@ -3,6 +3,7 @@ use clap::Args;
 
 use crate::db::surreal::Database;
 use crate::error::Result;
+use crate::models::Transaction;
 use crate::output::{print_count, OutputFormat, OutputTable};
 
 /// 输出格式
@@ -100,8 +101,15 @@ pub struct ListArgs {
     pub output: Option<String>,
 }
 
-pub async fn execute(db: &Database, args: ListArgs, output_format: OutputFormat) -> Result<()> {
-    // 使用组合查询
+/// 列出流水时取到的数据（打印、导出、MCP 共用）
+pub struct ListView {
+    pub transactions: Vec<Transaction>,
+    pub account_names: std::collections::HashMap<String, String>,
+    pub category_names: std::collections::HashMap<String, String>,
+}
+
+/// 解析参数、取数，不打印
+pub async fn compute(db: &Database, args: &ListArgs) -> Result<ListView> {
     let transactions = db
         .query_transactions(
             args.from.as_deref(),
@@ -116,6 +124,25 @@ pub async fn execute(db: &Database, args: ListArgs, output_format: OutputFormat)
         )
         .await?;
 
+    let accounts = db.list_accounts().await?;
+    let account_names = accounts.into_iter().map(|a| (a.id, a.name)).collect();
+
+    let categories = db.list_categories().await?;
+    let category_names = categories.into_iter().map(|c| (c.id, c.name)).collect();
+
+    Ok(ListView {
+        transactions,
+        account_names,
+        category_names,
+    })
+}
+
+pub async fn execute(db: &Database, args: ListArgs, output_format: OutputFormat) -> Result<()> {
+    let view = compute(db, &args).await?;
+    let transactions = view.transactions;
+    let account_map = view.account_names;
+    let category_map = view.category_names;
+
     if transactions.is_empty() {
         match output_format {
             OutputFormat::Machine => println!("NO_DATA"),
@@ -123,15 +150,6 @@ pub async fn execute(db: &Database, args: ListArgs, output_format: OutputFormat)
         }
         return Ok(());
     }
-
-    // 构建账户和分类的名称映射
-    let accounts = db.list_accounts().await?;
-    let account_map: std::collections::HashMap<_, _> =
-        accounts.into_iter().map(|a| (a.id, a.name)).collect();
-
-    let categories = db.list_categories().await?;
-    let category_map: std::collections::HashMap<_, _> =
-        categories.into_iter().map(|c| (c.id, c.name)).collect();
 
     // 如果有输出文件，先写入文件
     if let Some(output_path) = args.output {
