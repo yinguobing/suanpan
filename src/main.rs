@@ -8,7 +8,11 @@ use suanpan::commands::{
     update, Cli, Commands,
 };
 use suanpan::db::surreal::Database;
+use suanpan::lock::{LedgerLock, LockMode};
 use suanpan::output::OutputFormat;
+
+/// 取锁最长等待：正常情况锁是毫秒级的，等这么久说明有长事务
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -18,6 +22,21 @@ async fn main() -> Result<()> {
     // 获取数据目录
     let data_dir = get_data_dir()?;
     std::fs::create_dir_all(&data_dir)?;
+
+    // MCP server 自己按需取锁，不在这里占着
+    #[cfg(feature = "mcp")]
+    if let Commands::Mcp = cli.command {
+        suanpan::mcp::run(&data_dir).await?;
+        return Ok(());
+    }
+
+    // 读命令共享锁、写命令排他锁：嵌入式 SurrealKV 扛不住多进程并发写
+    let mode = if needs_write(&cli.command) {
+        LockMode::Write
+    } else {
+        LockMode::Read
+    };
+    let _lock = LedgerLock::acquire(&data_dir, mode, &owner_name(&cli.command), LOCK_WAIT)?;
 
     // 初始化数据库
     let db_path = data_dir.join("data.db");
@@ -38,9 +57,63 @@ async fn main() -> Result<()> {
         Commands::Tag { command } => tag::execute(&db, command, output_format).await?,
         Commands::Trend(args) => trend::execute(&db, args, output_format).await?,
         Commands::Update(args) => update::execute(&db, args, output_format).await?,
+        #[cfg(feature = "mcp")]
+        Commands::Mcp => unreachable!("MCP 在取锁前已经处理"),
     }
 
     Ok(())
+}
+
+/// 写命令需要排他锁，读命令共享锁即可
+fn needs_write(command: &Commands) -> bool {
+    use suanpan::commands::account::AccountCommands;
+    use suanpan::commands::category::CategoryCommands;
+    use suanpan::commands::tag::TagCommands;
+
+    match command {
+        // 只读
+        Commands::List(_)
+        | Commands::Stats(_)
+        | Commands::Trend(_)
+        | Commands::Compare(_)
+        | Commands::Report(_) => false,
+        Commands::Account { command } => !matches!(command, AccountCommands::List),
+        Commands::Category { command } => !matches!(
+            command,
+            CategoryCommands::List(_) | CategoryCommands::Tree(_)
+        ),
+        Commands::Tag { command } => !matches!(command, TagCommands::List),
+        // 写
+        Commands::Add(_)
+        | Commands::Update(_)
+        | Commands::Remove(_)
+        | Commands::Import(_)
+        | Commands::Migrate(_) => true,
+        #[cfg(feature = "mcp")]
+        Commands::Mcp => false,
+    }
+}
+
+/// 锁文件里记的操作名，报错时能看出是谁占着
+fn owner_name(command: &Commands) -> String {
+    match command {
+        Commands::Add(_) => "suanpan add",
+        Commands::List(_) => "suanpan list",
+        Commands::Stats(_) => "suanpan stats",
+        Commands::Trend(_) => "suanpan trend",
+        Commands::Compare(_) => "suanpan compare",
+        Commands::Report(_) => "suanpan report",
+        Commands::Update(_) => "suanpan update",
+        Commands::Remove(_) => "suanpan remove",
+        Commands::Import(_) => "suanpan import",
+        Commands::Migrate(_) => "suanpan migrate",
+        Commands::Account { .. } => "suanpan account",
+        Commands::Category { .. } => "suanpan category",
+        Commands::Tag { .. } => "suanpan tag",
+        #[cfg(feature = "mcp")]
+        Commands::Mcp => "suanpan mcp",
+    }
+    .to_string()
 }
 
 fn get_data_dir() -> Result<PathBuf> {

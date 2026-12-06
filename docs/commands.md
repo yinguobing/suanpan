@@ -277,3 +277,35 @@ suanpan list --search "XBOX"
 suanpan list --search "手柄"
 suanpan list --search "摇杆"
 ```
+
+## 6.10 MCP server（`suanpan mcp`）
+
+算盘内置 MCP（Model Context Protocol）server，跑在 stdio 上，让智能体（Claude Desktop、
+Cursor、DSH 等）不用学命令行，直接以工具形式记账和查账。
+
+```bash
+# 在任意 MCP client 里把命令配成 suanpan mcp 即可
+suanpan mcp
+```
+
+工具清单（与 CLI 能力一一对应，金额都用 Decimal 精确计算）：
+
+- `suanpan_add_transaction` — 记一笔（支出/收入/转账/债务/债权）
+- `suanpan_list_transactions` — 按日期、账户、分类、类型、金额、关键词查流水
+- `suanpan_stats` — 区间收支合计，可追加分类明细、账户明细
+- `suanpan_trend` — 按日/周/月/季/年聚合趋势
+- `suanpan_compare` — 环比 / 同比
+- `suanpan_accounts` / `suanpan_add_account` — 账户
+- `suanpan_categories` / `suanpan_add_category` — 分类
+- `suanpan_update_transaction` / `suanpan_remove_transactions` — 改 / 删（删不可逆）
+
+设计约定：
+
+- **每次工具调用按需取锁**：写操作拿排他锁、读操作拿共享锁，调用结束立刻释放。
+  MCP server 常驻但不长期占用账本，所以它开着的时候命令行依然能正常用。
+- **MCP 与 CLI 共用同一份 `data.db`**，没有额外的服务端进程或数据库。
+- 不想要 MCP 能力可以编精简版：`cargo build --release --no-default-features`。
+
+> 为什么需要锁：嵌入式 SurrealKV 没有跨进程写保护。实测同一份库里 10 个进程并发写会
+> 全部失败，并留下重复分类，之后那条分类路径的记账会一直报错。锁把并发写串行化，
+> 把这个问题挡在门外（`src/lock.rs` 里有测试）。

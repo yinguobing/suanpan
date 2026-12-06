@@ -68,6 +68,22 @@ suanpan trend --period month
 suanpan report --month 2026-04
 ```
 
+## MCP（给智能体用）
+
+除命令行外，算盘内置 MCP server，可以直接接进 Claude Desktop / Cursor / DSH 等客户端：
+
+```bash
+suanpan mcp        # stdio 传输，客户端里配这条命令即可
+```
+
+暴露 11 个工具：`suanpan_add_transaction`、`suanpan_list_transactions`、`suanpan_stats`、
+`suanpan_trend`、`suanpan_compare`、`suanpan_accounts`、`suanpan_add_account`、
+`suanpan_categories`、`suanpan_add_category`、`suanpan_update_transaction`、
+`suanpan_remove_transactions`。
+
+MCP 与 CLI 共用同一份 `data.db`：每次工具调用按需取锁（写排他、读共享），调用结束即释放，
+所以 server 常驻时命令行依然可用。不想要 MCP 能力可以 `cargo build --release --no-default-features`。
+
 ## 常用命令
 
 ### 交易管理

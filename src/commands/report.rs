@@ -10,6 +10,7 @@ use crate::error::Result;
 use crate::models::transaction::Transaction;
 use crate::models::types::TxType;
 use crate::output::{print_empty_line, print_success, OutputFormat};
+use crate::time::parse_month;
 
 /// 生成 HTML 报表
 #[derive(Args)]
@@ -121,24 +122,6 @@ pub async fn execute(db: &Database, args: ReportArgs, output_format: OutputForma
     }
 
     Ok(())
-}
-
-/// 解析月份字符串
-fn parse_month(month: &str) -> Result<(i32, u32)> {
-    let parts: Vec<&str> = month.split('-').collect();
-    if parts.len() != 2 {
-        return Err(crate::error::FinanceError::Validation(format!(
-            "无效的月份格式: {}，应为 YYYY-MM",
-            month
-        )));
-    }
-    let year = parts[0]
-        .parse::<i32>()
-        .map_err(|e| crate::error::FinanceError::Validation(format!("无效的年份: {}", e)))?;
-    let mon = parts[1]
-        .parse::<u32>()
-        .map_err(|e| crate::error::FinanceError::Validation(format!("无效的月份: {}", e)))?;
-    Ok((year, mon))
 }
 
 /// 计算支出分类统计

@@ -10,7 +10,7 @@ Suanpan（算盘）是 Rust 编写的个人财务管理 CLI 工具，使用 Surr
 ## 安装与依赖
 
 ### 依赖
-- Rust 1.82+ (从源码编译时需要)
+- Rust 1.89+ (从源码编译时需要)
 
 ### 快速安装（推荐）
 ```bash
@@ -91,6 +91,28 @@ suanpan stats --from 2026-04-01 --to 2026-04-30
 # 趋势分析
 suanpan trend --period month
 ```
+
+## MCP 通道（优先用这个）
+
+如果宿主支持 MCP，直接把算盘当工具服挂上去，不必再拼命令行：
+
+```json
+{
+  "mcpServers": {
+    "suanpan": { "command": "suanpan", "args": ["mcp"] }
+  }
+}
+```
+
+工具：`suanpan_add_transaction`、`suanpan_list_transactions`、`suanpan_stats`、`suanpan_trend`、
+`suanpan_compare`、`suanpan_accounts`、`suanpan_add_account`、`suanpan_categories`、
+`suanpan_add_category`、`suanpan_update_transaction`、`suanpan_remove_transactions`。
+
+金额一律传数字、不要自己算加减；统计交给 `suanpan_stats`/`suanpan_trend`/`suanpan_compare`，
+内部用 Decimal 精确计算。分类路径用「一级/二级」，不确定账户名先调 `suanpan_accounts`。
+
+**锁**：MCP 与 CLI 共用同一份 `data.db`。写操作取排他锁、读操作取共享锁，每次调用后立刻释放。
+若看到「账本正被占用（另一个进程在写）」，说明另一个进程正在写，等一会儿重试即可 —— 不要绕过锁。
 
 ## 管理操作检查清单
 

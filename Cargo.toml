@@ -8,7 +8,12 @@ repository = "https://github.com/yinguobing/suanpan"
 license = "GPL-3.0"
 keywords = ["cli", "finance", "accounting", "personal-finance", "bookkeeping"]
 categories = ["command-line-utilities", "finance"]
-rust-version = "1.82"
+rust-version = "1.89"
+
+[features]
+default = ["mcp"]
+# 内置 MCP server（suanpan mcp）；不要的话 --no-default-features 编精简版
+mcp = ["dep:rmcp", "dep:schemars"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -21,6 +26,8 @@ anyhow = "1.0"
 thiserror = "2.0"
 dirs = "6.0"
 serde_json = "1.0"
+rmcp = { version = "3.12", features = ["transport-io"], optional = true }
+schemars = { version = "1.0", optional = true }
 comfy-table = "7.1"
 nanoid = "0.4"
 tree-ds = { version = "0.1", features = ["serde"] }

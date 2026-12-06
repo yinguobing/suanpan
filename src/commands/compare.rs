@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use crate::db::surreal::Database;
 use crate::error::Result;
 use crate::output::{print_empty_line, print_title, OutputFormat, OutputTable};
+use crate::time::parse_month;
 
 /// 时间段对比分析（环比/同比）
 #[derive(Args)]
@@ -489,31 +490,6 @@ fn format_net(net: Decimal) -> String {
     } else {
         format!("-¥{}", net.abs())
     }
-}
-
-/// 解析月份
-fn parse_month(month_str: &str) -> Result<(i32, u32)> {
-    let parts: Vec<&str> = month_str.split('-').collect();
-    if parts.len() != 2 {
-        return Err(crate::error::FinanceError::Parse(
-            "月份格式错误，应为 YYYY-MM".to_string(),
-        ));
-    }
-
-    let year: i32 = parts[0]
-        .parse()
-        .map_err(|_| crate::error::FinanceError::Parse("年份格式错误".to_string()))?;
-    let month: u32 = parts[1]
-        .parse()
-        .map_err(|_| crate::error::FinanceError::Parse("月份格式错误".to_string()))?;
-
-    if !(1..=12).contains(&month) {
-        return Err(crate::error::FinanceError::Parse(
-            "月份应在 1-12 之间".to_string(),
-        ));
-    }
-
-    Ok((year, month))
 }
 
 /// 解析对比类型

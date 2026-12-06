@@ -79,4 +79,7 @@ pub enum Commands {
     Update(UpdateArgs),
     /// 导入交易记录（支持 XLS/XLSX/CSV）
     Import(ImportArgs),
+    /// 以 MCP server 方式运行（stdio，供智能体调用）
+    #[cfg(feature = "mcp")]
+    Mcp,
 }

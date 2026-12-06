@@ -1081,7 +1081,7 @@ impl Database {
 
     /// 根据ID获取账户
     pub async fn get_account(&self, id: &str) -> Result<Option<Account>> {
-        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, created_at FROM account WHERE id = type::thing('account', $id)";
+        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, created_at FROM account WHERE id = type::thing('account', $id) LIMIT 1";
         let mut result = self
             .db
             .query(sql)
@@ -1096,7 +1096,7 @@ impl Database {
 
     /// 根据名称查找账户
     pub async fn find_account_by_name(&self, name: &str) -> Result<Option<Account>> {
-        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, created_at FROM account WHERE name = $name";
+        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, created_at FROM account WHERE name = $name ORDER BY created_at ASC LIMIT 1";
         let mut result = self
             .db
             .query(sql)
@@ -1171,7 +1171,7 @@ impl Database {
 
     /// 删除账户
     pub async fn delete_account(&self, id: &str) -> Result<bool> {
-        let sql = "DELETE FROM account WHERE id = type::thing('account', $id)";
+        let sql = "DELETE FROM account WHERE id = type::thing('account', $id) LIMIT 1";
         let mut result = self
             .db
             .query(sql)
@@ -1207,7 +1207,7 @@ impl Database {
 
     /// 根据ID获取分类
     pub async fn get_category(&self, id: &str) -> Result<Option<CategoryRecord>> {
-        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, parent_id, full_path, level, created_at FROM category WHERE id = type::thing('category', $id)";
+        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, parent_id, full_path, level, created_at FROM category WHERE id = type::thing('category', $id) LIMIT 1";
         let mut result = self
             .db
             .query(sql)
@@ -1222,7 +1222,7 @@ impl Database {
 
     /// 根据完整路径获取分类
     pub async fn get_category_by_path(&self, full_path: &str) -> Result<Option<CategoryRecord>> {
-        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, parent_id, full_path, level, created_at FROM category WHERE full_path = $path";
+        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, parent_id, full_path, level, created_at FROM category WHERE full_path = $path ORDER BY created_at ASC LIMIT 1";
         let mut result = self
             .db
             .query(sql)
@@ -1465,7 +1465,7 @@ impl Database {
 
         // 从叶子到根删除
         for cat_id in to_delete.iter().rev() {
-            let sql = "DELETE FROM category WHERE id = type::thing('category', $id)";
+            let sql = "DELETE FROM category WHERE id = type::thing('category', $id) LIMIT 1";
             self.db
                 .query(sql)
                 .bind(("id", cat_id.to_string()))
@@ -1497,7 +1497,7 @@ impl Database {
 
     /// 根据ID获取标签
     pub async fn get_tag(&self, id: &str) -> Result<Option<Tag>> {
-        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, color, created_at FROM tag WHERE id = type::thing('tag', $id)";
+        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, color, created_at FROM tag WHERE id = type::thing('tag', $id) LIMIT 1";
         let mut result = self
             .db
             .query(sql)
@@ -1512,7 +1512,7 @@ impl Database {
 
     /// 根据名称查找标签
     pub async fn find_tag_by_name(&self, name: &str) -> Result<Option<Tag>> {
-        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, color, created_at FROM tag WHERE name = $name";
+        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, color, created_at FROM tag WHERE name = $name ORDER BY created_at ASC LIMIT 1";
         let mut result = self
             .db
             .query(sql)
@@ -1584,7 +1584,7 @@ impl Database {
         // 先从所有交易记录中移除该标签ID
         let _removed = self.remove_tag_from_transactions(id).await?;
 
-        let sql = "DELETE FROM tag WHERE id = type::thing('tag', $id)";
+        let sql = "DELETE FROM tag WHERE id = type::thing('tag', $id) LIMIT 1";
         let mut result = self
             .db
             .query(sql)

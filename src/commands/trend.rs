@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use crate::db::surreal::{Database, TrendPeriod, TrendStats};
 use crate::error::Result;
 use crate::output::{print_empty_line, print_title, OutputFormat, OutputTable};
+use crate::time::parse_date;
 
 /// 趋势分析
 #[derive(Args)]
@@ -330,11 +331,4 @@ fn parse_period(period: &str) -> Result<TrendPeriod> {
             period
         ))),
     }
-}
-
-/// 解析日期字符串（YYYY-MM-DD）
-fn parse_date(date_str: &str) -> Result<NaiveDate> {
-    NaiveDate::parse_from_str(date_str, "%Y-%m-%d").map_err(|_| {
-        crate::error::FinanceError::Parse(format!("日期格式错误：'{}'，应为 YYYY-MM-DD", date_str))
-    })
 }

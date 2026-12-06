@@ -6,6 +6,7 @@ use crate::db::surreal::{Database, HierarchicalCategoryStats, PeriodStats};
 use crate::db::MonthlyStats;
 use crate::error::Result;
 use crate::output::{print_empty_line, print_title, OutputFormat, OutputTable};
+use crate::time::{parse_date, parse_month};
 
 /// 统计报表
 #[derive(Args)]
@@ -632,37 +633,6 @@ fn print_account_stats(
             table.print();
         }
     }
-}
-
-fn parse_month(month_str: &str) -> Result<(i32, u32)> {
-    let parts: Vec<&str> = month_str.split('-').collect();
-    if parts.len() != 2 {
-        return Err(crate::error::FinanceError::Parse(
-            "月份格式错误，应为 YYYY-MM".to_string(),
-        ));
-    }
-
-    let year: i32 = parts[0]
-        .parse()
-        .map_err(|_| crate::error::FinanceError::Parse("年份格式错误".to_string()))?;
-    let month: u32 = parts[1]
-        .parse()
-        .map_err(|_| crate::error::FinanceError::Parse("月份格式错误".to_string()))?;
-
-    if !(1..=12).contains(&month) {
-        return Err(crate::error::FinanceError::Parse(
-            "月份应在 1-12 之间".to_string(),
-        ));
-    }
-
-    Ok((year, month))
-}
-
-/// 解析日期字符串（YYYY-MM-DD）
-fn parse_date(date_str: &str) -> Result<NaiveDate> {
-    NaiveDate::parse_from_str(date_str, "%Y-%m-%d").map_err(|_| {
-        crate::error::FinanceError::Parse(format!("日期格式错误：'{}'，应为 YYYY-MM-DD", date_str))
-    })
 }
 
 #[cfg(test)]
