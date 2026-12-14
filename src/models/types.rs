@@ -32,6 +32,19 @@ impl fmt::Display for TxType {
     }
 }
 
+impl TxType {
+    /// 存进数据库时用的值（serde 为 snake_case），与 Display 的中文名不同。
+    pub fn as_db_str(&self) -> &'static str {
+        match self {
+            TxType::Expense => "expense",
+            TxType::Income => "income",
+            TxType::Transfer => "transfer",
+            TxType::DebtChange => "debt_change",
+            TxType::CreditChange => "credit_change",
+        }
+    }
+}
+
 impl FromStr for TxType {
     type Err = String;
 
@@ -40,8 +53,10 @@ impl FromStr for TxType {
             "expense" | "支出" => Ok(TxType::Expense),
             "income" | "收入" => Ok(TxType::Income),
             "transfer" | "转账" => Ok(TxType::Transfer),
-            "debtchange" | "债务变动" | "借入" | "还债" => Ok(TxType::DebtChange),
-            "creditchange" | "债权变动" | "借出" | "收债" => Ok(TxType::CreditChange),
+            "debtchange" | "debt" | "d" | "债务变动" | "借入" | "还债" => Ok(TxType::DebtChange),
+            "creditchange" | "credit" | "c" | "债权变动" | "借出" | "收债" => {
+                Ok(TxType::CreditChange)
+            }
             _ => Err(format!("未知的交易类型: {}", s)),
         }
     }
@@ -73,6 +88,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_tx_type_as_db_str_matches_serde() {
+        // 存库用的是 serde 的 snake_case，筛选时必须用同一个值，否则查不到
+        for t in [
+            TxType::Expense,
+            TxType::Income,
+            TxType::Transfer,
+            TxType::DebtChange,
+            TxType::CreditChange,
+        ] {
+            let json = serde_json::to_value(t).unwrap();
+            assert_eq!(json.as_str().unwrap(), t.as_db_str());
+        }
+    }
+
+    #[test]
     fn test_tx_type_from_str() {
         // 英文
         assert_eq!(TxType::from_str("expense").unwrap(), TxType::Expense);
@@ -83,6 +113,11 @@ mod tests {
             TxType::from_str("creditchange").unwrap(),
             TxType::CreditChange
         );
+
+        // 简写（list -t c / -t d 也能用）
+        assert_eq!(TxType::from_str("debt").unwrap(), TxType::DebtChange);
+        assert_eq!(TxType::from_str("credit").unwrap(), TxType::CreditChange);
+        assert_eq!(TxType::from_str("c").unwrap(), TxType::CreditChange);
 
         // 中文
         assert_eq!(TxType::from_str("支出").unwrap(), TxType::Expense);

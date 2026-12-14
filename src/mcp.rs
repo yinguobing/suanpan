@@ -352,6 +352,9 @@ pub struct AddTransactionArgs {
     /// 标签，可多个（不存在会自动创建）
     #[serde(default)]
     pub tags: Vec<String>,
+    /// 交易时间，用于补记历史，如 "2026-01-23" 或 "2026-01-23 11:02:49"（本地时区）
+    #[serde(default)]
+    pub date: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -661,6 +664,7 @@ impl SuanpanServer {
             description: args.description.clone(),
             currency: args.currency.clone().unwrap_or_else(|| "CNY".to_string()),
             tag: args.tags.clone(),
+            date: args.date.clone(),
         };
 
         let (db, _lock) = self.open(LockMode::Write, "mcp:add_transaction").await?;

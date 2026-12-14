@@ -27,6 +27,7 @@ suanpan add -a 1000 -t transfer -f 招行卡 -o 支付宝 -c "转账"
 | `-d, --description` | 描述/备注 | 否 |
 | `-y, --currency` | 货币，默认为 CNY | 否 |
 | `-g, --tag` | 标签，可多次使用 | 否 |
+| `--date` | 交易时间，补记历史用（`2026-01-23` 或 `"2026-01-23 11:02:49"`，本地时区） | 否 |
 
 ## 6.2 完整命令参考
 
@@ -41,7 +42,10 @@ suanpan remove f4sp877fxbwc
 suanpan remove f4sp877fxbwc abc123dexy78 xyz789gh1234
 
 # 更新交易记录（通过短 ID，只更新指定字段）
+# 分类写完整路径或 ID 都行；账户写名称或 ID 都行；解析不到会报错，不会静默写入
 suanpan update f4sp877fxbwc -a 40 -d "午餐+饮料"
+suanpan update f4sp877fxbwc -c "医疗健康/治疗费"
+suanpan update f4sp877fxbwc -o 支付宝
 
 # 列出最近流水（显示完整时间，ID 在末尾）
 suanpan list --limit 20

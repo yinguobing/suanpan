@@ -2,9 +2,58 @@ use clap::Args;
 use rust_decimal::Decimal;
 
 use crate::db::surreal::{Database, TransactionUpdate};
-use crate::error::Result;
+use crate::error::{FinanceError, Result};
 use crate::models::TxType;
 use crate::output::{print_error, print_success, OutputFormat};
+
+/// 把用户输入解析成账户 ID。
+///
+/// 依次尝试：已经是合法 ID → 账户名称 → 裸 ID（不带 `acc_` 前缀）。
+/// 解析不到直接报错，绝不静默拼一个前缀就写进数据库。
+async fn resolve_account_id(db: &Database, raw: &str) -> Result<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(FinanceError::Validation("账户名不能为空".to_string()));
+    }
+    if raw.starts_with("acc_") && db.get_account(raw).await?.is_some() {
+        return Ok(raw.to_string());
+    }
+    if let Some(account) = db.find_account_by_name(raw).await? {
+        return Ok(account.id);
+    }
+    if db.get_account(raw).await?.is_some() {
+        return Ok(raw.to_string());
+    }
+    Err(FinanceError::Validation(format!(
+        "未找到账户 '{}'（可传账户名称或 acc_ 开头的 ID）",
+        raw
+    )))
+}
+
+/// 把用户输入解析成分类 ID。
+///
+/// 依次尝试：合法 ID → 完整路径（如「医疗健康/治疗费」）→ 分类名称。
+/// 解析不到直接报错，避免写出「cat_医疗健康/治疗费」这种不存在的分类。
+async fn resolve_category_id(db: &Database, raw: &str) -> Result<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(FinanceError::Validation("分类不能为空".to_string()));
+    }
+    if raw.starts_with("cat_") && db.get_category(raw).await?.is_some() {
+        return Ok(raw.to_string());
+    }
+    if let Some(category) = db.get_category_by_path(raw).await? {
+        return Ok(category.id);
+    }
+    let categories = db.list_categories().await?;
+    if let Some(category) = categories.iter().find(|c| c.name == raw) {
+        return Ok(category.id.clone());
+    }
+    Err(FinanceError::Validation(format!(
+        "未找到分类 '{}'（可传完整路径如「医疗健康/治疗费」，或分类 ID）",
+        raw
+    )))
+}
 
 /// 更新交易记录
 #[derive(Args)]
@@ -82,28 +131,37 @@ pub async fn execute(db: &Database, args: UpdateArgs, output_format: OutputForma
         None
     };
 
-    // 构建更新参数
+    // 构建更新参数（账户/分类/标签都先解析成真实 ID，解析失败直接报错）
+    let account_from_id = match args.from.as_deref() {
+        Some(raw) => Some(resolve_account_id(db, raw).await?),
+        None => None,
+    };
+    let account_to_id = match args.to.as_deref() {
+        Some(raw) => Some(Some(resolve_account_id(db, raw).await?)),
+        None => None,
+    };
+    let category_id = match args.category.as_deref() {
+        Some(raw) => Some(resolve_category_id(db, raw).await?),
+        None => None,
+    };
+    let mut tag_ids = Vec::new();
+    for tag_name in &args.tag {
+        tag_ids.push(db.find_or_create_tag_by_name(tag_name).await?.id);
+    }
+
     let updates = TransactionUpdate {
         amount: args.amount,
         currency: args.currency,
         tx_type,
-        account_from_id: args.from.map(|f| format!("acc_{}", f)),
-        account_to_id: if args.to.is_some() {
-            Some(args.to.map(|t| format!("acc_{}", t)))
-        } else {
-            None
-        },
-        category_id: args.category.map(|c| format!("cat_{}", c)),
+        account_from_id,
+        account_to_id,
+        category_id,
         description: if args.description.is_some() {
             Some(args.description)
         } else {
             None
         },
-        tag_ids: if args.tag.is_empty() {
-            None
-        } else {
-            Some(args.tag.into_iter().map(|t| format!("tag_{}", t)).collect())
-        },
+        tag_ids: if tag_ids.is_empty() { None } else { Some(tag_ids) },
     };
 
     // 执行更新

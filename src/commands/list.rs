@@ -1,5 +1,6 @@
 use chrono::Local;
 use clap::Args;
+use std::str::FromStr;
 
 use crate::db::surreal::Database;
 use crate::error::Result;
@@ -110,12 +111,22 @@ pub struct ListView {
 
 /// 解析参数、取数，不打印
 pub async fn compute(db: &Database, args: &ListArgs) -> Result<ListView> {
+    // 交易类型统一解析成库里的显示名：expense/支出、credit/债权变更、借出 都能用
+    let tx_type = match args.tx_type.as_deref() {
+        Some(raw) => Some(
+            crate::models::TxType::from_str(raw)
+                .map_err(|e| crate::error::FinanceError::Validation(e))?
+                .as_db_str()
+                .to_string(),
+        ),
+        None => None,
+    };
     let transactions = db
         .query_transactions(
             args.from.as_deref(),
             args.to.as_deref(),
             args.category.as_deref(),
-            args.tx_type.as_deref(),
+            tx_type.as_deref(),
             args.account.as_deref(),
             args.search.as_deref(),
             args.min_amount,

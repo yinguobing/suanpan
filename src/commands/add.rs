@@ -40,6 +40,11 @@ pub struct AddArgs {
     /// 标签（可多次使用）
     #[arg(short = 'g', long)]
     pub tag: Vec<String>,
+
+    /// 交易时间，用于补记历史。支持 2026-01-23 或 "2026-01-23 11:02:49"
+    /// （按本地时区解释；不传则为当前时间）
+    #[arg(long = "date", value_name = "DATE")]
+    pub date: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -119,7 +124,7 @@ pub async fn create(db: &Database, args: &AddArgs) -> Result<Transaction> {
         tag_ids.push(tag.id);
     }
 
-    let transaction = Transaction::new(
+    let mut transaction = Transaction::new(
         args.amount,
         args.currency.clone(),
         tx_type,
@@ -130,7 +135,43 @@ pub async fn create(db: &Database, args: &AddArgs) -> Result<Transaction> {
     )
     .with_tag_ids(tag_ids);
 
+    if let Some(raw) = args.date.as_deref() {
+        transaction = transaction.with_timestamp(parse_local_datetime(raw)?);
+    }
+
     db.create_transaction(transaction).await
+}
+
+/// 解析用户给的日期，按本地时区解释。
+///
+/// 支持 `YYYY-MM-DD` 与 `YYYY-MM-DD HH:MM[:SS]`（也接受 `T` 分隔）。
+fn parse_local_datetime(raw: &str) -> Result<chrono::DateTime<chrono::Utc>> {
+    use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone};
+
+    let raw = raw.trim();
+    let naive = if let Ok(dt) = NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S") {
+        dt
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S") {
+        dt
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M") {
+        dt
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M") {
+        dt
+    } else if let Ok(d) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        d.and_hms_opt(12, 0, 0)
+            .ok_or_else(|| crate::error::FinanceError::Parse(format!("无效日期: {}", raw)))?
+    } else {
+        return Err(crate::error::FinanceError::Parse(format!(
+            "无法解析日期 '{}'，支持 2026-01-23 或 \"2026-01-23 11:02:49\"",
+            raw
+        )));
+    };
+
+    Local
+        .from_local_datetime(&naive)
+        .single()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .ok_or_else(|| crate::error::FinanceError::Parse(format!("本地时间无法确定: {}", raw)))
 }
 
 pub async fn execute(db: &Database, args: AddArgs, output_format: OutputFormat) -> Result<()> {
@@ -192,6 +233,28 @@ fn format_short_id(id: &Option<surrealdb::RecordId>) -> String {
 mod tests {
     use super::*;
     use std::str::FromStr;
+
+
+    #[test]
+    fn test_parse_local_datetime_date_only() {
+        let dt = parse_local_datetime("2026-01-23").unwrap();
+        // 只给日期时按当天中午 12:00 解释
+        let local = dt.with_timezone(&chrono::Local);
+        assert_eq!(local.format("%Y-%m-%d %H:%M:%S").to_string(), "2026-01-23 12:00:00");
+    }
+
+    #[test]
+    fn test_parse_local_datetime_with_seconds() {
+        let dt = parse_local_datetime("2026-01-23 11:02:49").unwrap();
+        let local = dt.with_timezone(&chrono::Local);
+        assert_eq!(local.format("%Y-%m-%d %H:%M:%S").to_string(), "2026-01-23 11:02:49");
+    }
+
+    #[test]
+    fn test_parse_local_datetime_invalid() {
+        assert!(parse_local_datetime("2026/01/23").is_err());
+        assert!(parse_local_datetime("昨天").is_err());
+    }
 
     #[test]
     fn test_tx_type_arg_from_str() {

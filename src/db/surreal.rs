@@ -314,7 +314,12 @@ impl Database {
             format!("WHERE {}", conditions.join(" AND "))
         };
 
-        let limit_clause = limit.map(|l| format!(" LIMIT {}", l)).unwrap_or_default();
+        // 搜索是在内存里做的，所以带搜索时不能先 LIMIT（否则只会在最近 N 条里找）
+        let limit_clause = if search.is_some() {
+            String::new()
+        } else {
+            limit.map(|l| format!(" LIMIT {}", l)).unwrap_or_default()
+        };
 
         let sql = format!(
             "SELECT * FROM transaction {} ORDER BY timestamp DESC{}",
@@ -364,6 +369,10 @@ impl Database {
                 // 也可以搜索分类名称（需要额外查询）
                 desc_match
             });
+            // 搜索完成后再截断，保证 LIMIT 作用在「命中的结果」上
+            if let Some(l) = limit {
+                transactions.truncate(l);
+            }
         }
 
         Ok(transactions)
