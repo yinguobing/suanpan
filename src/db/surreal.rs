@@ -56,6 +56,8 @@ impl Database {
                 DEFINE FIELD IF NOT EXISTS name ON account TYPE string;
                 DEFINE FIELD IF NOT EXISTS account_type ON account TYPE string;
                 DEFINE FIELD IF NOT EXISTS parent_id ON account TYPE option<string>;
+                DEFINE FIELD IF NOT EXISTS opening_balance ON account TYPE option<decimal> DEFAULT 0;
+                DEFINE FIELD IF NOT EXISTS opening_date ON account TYPE option<datetime>;
                 DEFINE FIELD IF NOT EXISTS created_at ON account TYPE datetime;
                 DEFINE INDEX IF NOT EXISTS idx_account_id ON account COLUMNS id UNIQUE;
                 "#,
@@ -151,6 +153,62 @@ impl Database {
             .take(0)
             .map_err(|e| FinanceError::Database(Box::new(e)))?;
         Ok(transactions)
+    }
+
+    /// 取全部流水（算余额用，不带 LIMIT）
+    pub async fn all_ledger_rows(&self) -> Result<Vec<crate::balance::LedgerRow>> {
+        let sql = "SELECT tx_type, amount, account_from_id, account_to_id, timestamp FROM transaction";
+        let mut result = self
+            .db
+            .query(sql)
+            .await
+            .map_err(|e| FinanceError::Database(Box::new(e)))?;
+
+        #[derive(serde::Deserialize)]
+        struct Row {
+            tx_type: crate::models::TxType,
+            amount: rust_decimal::Decimal,
+            account_from_id: String,
+            account_to_id: Option<String>,
+            timestamp: Datetime,
+        }
+
+        let rows: Vec<Row> = result
+            .take(0)
+            .map_err(|e| FinanceError::Database(Box::new(e)))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| crate::balance::LedgerRow {
+                tx_type: r.tx_type,
+                amount: r.amount,
+                account_from: r.account_from_id,
+                account_to: r.account_to_id,
+                at: *r.timestamp.into_inner(),
+            })
+            .collect())
+    }
+
+    /// 设置账户期初余额
+    pub async fn set_opening_balance(
+        &self,
+        id: &str,
+        amount: rust_decimal::Decimal,
+        date: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        let sql = "UPDATE account SET opening_balance = $amount, opening_date = $date WHERE id = type::thing('account', $id)";
+        let mut query = self.db.query(sql);
+        query = query.bind(("amount", amount));
+        query = query.bind(("id", id.to_string()));
+        query = match date {
+            Some(d) => query.bind(("date", Datetime::from(d))),
+            None => query.bind(("date", Option::<Datetime>::None)),
+        };
+        // UPDATE 返回的是 account 记录（id 是 Thing），这里只关心成功与否，不反序列化
+        query
+            .await
+            .map_err(|e| FinanceError::Database(Box::new(e)))?;
+        Ok(true)
     }
 
     /// 按日期范围查询
@@ -1103,7 +1161,7 @@ impl Database {
 
     /// 根据ID获取账户
     pub async fn get_account(&self, id: &str) -> Result<Option<Account>> {
-        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, created_at FROM account WHERE id = type::thing('account', $id) LIMIT 1";
+        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, opening_balance, opening_date, created_at FROM account WHERE id = type::thing('account', $id) LIMIT 1";
         let mut result = self
             .db
             .query(sql)
@@ -1118,7 +1176,7 @@ impl Database {
 
     /// 根据名称查找账户
     pub async fn find_account_by_name(&self, name: &str) -> Result<Option<Account>> {
-        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, created_at FROM account WHERE name = $name ORDER BY created_at ASC LIMIT 1";
+        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, opening_balance, opening_date, created_at FROM account WHERE name = $name ORDER BY created_at ASC LIMIT 1";
         let mut result = self
             .db
             .query(sql)
@@ -1148,7 +1206,7 @@ impl Database {
 
     /// 列出所有账户
     pub async fn list_accounts(&self) -> Result<Vec<Account>> {
-        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, created_at FROM account ORDER BY name";
+        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, opening_balance, opening_date, created_at FROM account ORDER BY name";
         let mut result = self
             .db
             .query(sql)
@@ -1162,7 +1220,7 @@ impl Database {
 
     /// 列出子账户
     pub async fn list_child_accounts(&self, parent_id: &str) -> Result<Vec<Account>> {
-        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, created_at FROM account WHERE parent_id = $parent_id ORDER BY name";
+        let sql = "SELECT string::split(<string> id, ':')[1] as id, name, account_type, parent_id, opening_balance, opening_date, created_at FROM account WHERE parent_id = $parent_id ORDER BY name";
         let mut result = self
             .db
             .query(sql)

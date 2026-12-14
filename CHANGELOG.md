@@ -8,6 +8,12 @@
 ## [Unreleased]
 
 ### Added
+- **账户期初余额 + `suanpan balance`**：账户多了 `opening_balance` / `opening_date` 两个字段，
+  余额 = 期初 + 流入 − 流出（设了期初日期就只累计之后的流水）。`suanpan balance` 列出每个账户的
+  期初/流入/流出/余额，并给出正余额、负余额、净资产合计；`suanpan account opening <账户> <金额> --date <日期>`
+  用来设期初，`account add --opening-balance` 建账户时直接带。
+  人账户（借出/借入对象）的余额天然带方向：正数是别人欠你的，负数是你欠别人的。
+  MCP 同步新增 `suanpan_balances`（第 12 个工具）。
 - `suanpan add --date`（MCP 工具新增可选 `date` 参数）：补记历史交易时可以直接指定时间，
   支持 `2026-01-23` 或 `"2026-01-23 11:02:49"`，按本地时区解释。此前补历史只能走 `import`。
 

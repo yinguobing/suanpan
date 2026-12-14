@@ -35,6 +35,15 @@ impl fmt::Display for AccountType {
     }
 }
 
+/// 老库里的 opening_balance 可能是 null，反序列化时当成 0
+fn decimal_or_zero<'de, D>(deserializer: D) -> std::result::Result<rust_decimal::Decimal, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v: Option<rust_decimal::Decimal> = Option::deserialize(deserializer)?;
+    Ok(v.unwrap_or_default())
+}
+
 /// 账户
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -47,6 +56,12 @@ pub struct Account {
     /// 父账户ID（用于子账户，如信用卡副卡）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
+    /// 期初余额（流水账算余额的起点，默认 0）
+    #[serde(default, deserialize_with = "decimal_or_zero")]
+    pub opening_balance: rust_decimal::Decimal,
+    /// 期初余额对应的日期（仅作说明，不参与计算）
+    #[serde(default)]
+    pub opening_date: Option<Datetime>,
     /// 创建时间
     pub created_at: Datetime,
 }
@@ -60,8 +75,16 @@ impl Account {
             name: name.into(),
             account_type,
             parent_id: None,
+            opening_balance: rust_decimal::Decimal::ZERO,
+            opening_date: None,
             created_at: now,
         }
+    }
+
+    /// 设置期初余额
+    pub fn with_opening_balance(mut self, amount: rust_decimal::Decimal) -> Self {
+        self.opening_balance = amount;
+        self
     }
 
     /// 设置父账户（子账户）

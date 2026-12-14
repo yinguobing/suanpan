@@ -1,3 +1,4 @@
+pub mod balance;
 pub mod commands;
 pub mod db;
 pub mod error;

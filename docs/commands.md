@@ -53,6 +53,13 @@ suanpan list --limit 20
 # 按日期范围查询
 suanpan list --from 2026-01-01 --to 2026-01-31
 
+# 看账户余额（期初 + 流水）
+suanpan balance
+suanpan balance -a 9097招行
+
+# 设期初：以「某天实际有多少钱」为起点，之后的流水自动累加
+suanpan account opening 9097招行 219707.77 --date 2026-12-14
+
 # --limit 0 表示不限条数；被截断时会提示 SHOWING:显示数:总数
 suanpan list --from 2026-01-01 --to 2026-01-31 --limit 0
 

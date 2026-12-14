@@ -35,6 +35,39 @@ pub fn parse_month(month_str: &str) -> Result<(i32, u32)> {
     Ok((year, month))
 }
 
+/// 解析「日期 + 可选时间」，按本地时区解释，返回 UTC。
+///
+/// 支持 `YYYY-MM-DD`、`YYYY-MM-DD HH:MM`、`YYYY-MM-DD HH:MM:SS`（`T` 分隔也可以）。
+/// 只给日期时按当天 12:00 解释，避免落进前一天或时区边界。
+pub fn parse_local_datetime(raw: &str) -> Result<DateTime<Utc>> {
+    use chrono::{Local, NaiveDateTime, TimeZone};
+
+    let raw = raw.trim();
+    let naive = if let Ok(dt) = NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S") {
+        dt
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S") {
+        dt
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M") {
+        dt
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M") {
+        dt
+    } else if let Ok(d) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        d.and_hms_opt(12, 0, 0)
+            .ok_or_else(|| FinanceError::Parse(format!("无效日期: {}", raw)))?
+    } else {
+        return Err(FinanceError::Parse(format!(
+            "无法解析日期 '{}'，支持 2026-01-23 或 \"2026-01-23 11:02:49\"",
+            raw
+        )));
+    };
+
+    Local
+        .from_local_datetime(&naive)
+        .single()
+        .map(|dt| dt.with_timezone(&Utc))
+        .ok_or_else(|| FinanceError::Parse(format!("本地时间无法确定: {}", raw)))
+}
+
 /// 解析日期字符串（YYYY-MM-DD）
 pub fn parse_date(date_str: &str) -> Result<NaiveDate> {
     NaiveDate::parse_from_str(date_str, "%Y-%m-%d")

@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 
 pub mod account;
 pub mod add;
+pub mod balance;
 pub mod category;
 pub mod compare;
 pub mod import;
@@ -16,6 +17,7 @@ pub mod update;
 
 use account::AccountCommands;
 use add::AddArgs;
+use balance::BalanceArgs;
 use category::CategoryCommands;
 use compare::CompareArgs;
 use import::ImportArgs;
@@ -51,6 +53,8 @@ pub enum Commands {
     },
     /// 添加交易记录
     Add(AddArgs),
+    /// 查看账户余额（期初 + 流水，含应收应付）
+    Balance(BalanceArgs),
     /// 分类管理
     Category {
         #[command(subcommand)]

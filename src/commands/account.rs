@@ -18,6 +18,8 @@ pub enum AccountCommands {
     Rename(AccountRenameArgs),
     /// 移除账户
     Remove(AccountRemoveArgs),
+    /// 设置账户的期初余额（余额 = 期初 + 流水）
+    Opening(AccountOpeningArgs),
 }
 
 /// 添加账户参数
@@ -33,6 +35,10 @@ pub struct AccountAddArgs {
     /// 父账户ID（用于子账户）
     #[arg(long)]
     pub parent: Option<String>,
+
+    /// 期初余额（余额 = 期初 + 流水）
+    #[arg(long)]
+    pub opening_balance: Option<rust_decimal::Decimal>,
 }
 
 /// 重命名账户参数
@@ -42,6 +48,18 @@ pub struct AccountRenameArgs {
     pub id: String,
     /// 新名称
     pub new_name: String,
+}
+
+/// 设置期初余额
+#[derive(Args)]
+pub struct AccountOpeningArgs {
+    /// 账户名称或 ID
+    pub account: String,
+    /// 期初余额（可以是负数，比如欠款）
+    pub amount: rust_decimal::Decimal,
+    /// 期初日期（仅作说明，不参与计算）
+    #[arg(long)]
+    pub date: Option<String>,
 }
 
 /// 移除账户参数
@@ -84,6 +102,7 @@ pub async fn execute(
         AccountCommands::Add(args) => add_account(db, args, output_format).await,
         AccountCommands::Rename(args) => rename_account(db, args, output_format).await,
         AccountCommands::Remove(args) => remove_account(db, args, output_format).await,
+        AccountCommands::Opening(args) => set_opening(db, args, output_format).await,
     }
 }
 
@@ -162,6 +181,10 @@ async fn add_account(
         account = account.with_parent(parent_id);
     }
 
+    if let Some(opening) = args.opening_balance {
+        account = account.with_opening_balance(opening);
+    }
+
     let created = db.create_account(account).await?;
 
     match output_format {
@@ -185,6 +208,56 @@ async fn add_account(
         }
     }
 
+    Ok(())
+}
+
+/// 设置账户期初余额
+async fn set_opening(
+    db: &Database,
+    args: AccountOpeningArgs,
+    output_format: OutputFormat,
+) -> Result<()> {
+    let account = match db.find_account_by_name(&args.account).await? {
+        Some(a) => a,
+        None => match db.get_account(&args.account).await? {
+            Some(a) => a,
+            None => {
+                return Err(crate::error::FinanceError::Validation(format!(
+                    "未找到账户 '{}'",
+                    args.account
+                )))
+            }
+        },
+    };
+
+    let date = match args.date.as_deref() {
+        Some(raw) => Some(crate::time::parse_local_datetime(raw)?),
+        None => None,
+    };
+
+    let ok = db
+        .set_opening_balance(&account.id, args.amount, date)
+        .await?;
+    if !ok {
+        return Err(crate::error::FinanceError::Unknown(format!(
+            "更新账户失败: {}",
+            account.name
+        )));
+    }
+
+    match output_format {
+        OutputFormat::Machine => println!(
+            "OPENING_SET:{}:{}",
+            account.name, args.amount
+        ),
+        OutputFormat::Human => {
+            print_success(
+                &format!("{} 的期初余额已设为 ¥{}", account.name, args.amount),
+                output_format,
+            );
+            println!("余额 = 期初 + 流水，用 `suanpan balance` 看结果");
+        }
+    }
     Ok(())
 }
 

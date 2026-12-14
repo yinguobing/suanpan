@@ -4,8 +4,8 @@ use dirs::data_dir;
 use std::path::PathBuf;
 
 use suanpan::commands::{
-    account, add, category, compare, import, list, migrate, remove, report, stats, tag, trend,
-    update, Cli, Commands,
+    account, add, balance, category, compare, import, list, migrate, remove, report, stats, tag,
+    trend, update, Cli, Commands,
 };
 use suanpan::db::surreal::Database;
 use suanpan::lock::{LedgerLock, LockMode};
@@ -56,6 +56,7 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Account { command } => account::execute(&db, command, output_format).await?,
         Commands::Add(args) => add::execute(&db, args, output_format).await?,
+        Commands::Balance(args) => balance::execute(&db, args, output_format).await?,
         Commands::Category { command } => category::execute(&db, command, output_format).await?,
         Commands::Compare(args) => compare::execute(&db, args, output_format).await?,
         Commands::Import(args) => import::execute(&db, args, output_format).await?,
@@ -101,7 +102,8 @@ fn needs_write(command: &Commands) -> bool {
 
     match command {
         // 只读
-        Commands::List(_)
+        Commands::Balance(_)
+        | Commands::List(_)
         | Commands::Stats(_)
         | Commands::Trend(_)
         | Commands::Compare(_)
@@ -127,6 +129,7 @@ fn needs_write(command: &Commands) -> bool {
 fn owner_name(command: &Commands) -> String {
     match command {
         Commands::Add(_) => "suanpan add",
+        Commands::Balance(_) => "suanpan balance",
         Commands::List(_) => "suanpan list",
         Commands::Stats(_) => "suanpan stats",
         Commands::Trend(_) => "suanpan trend",

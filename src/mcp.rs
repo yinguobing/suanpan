@@ -181,6 +181,33 @@ pub struct StatsOut {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct BalanceOut {
+    pub account: String,
+    pub opening: Money,
+    pub inflow: Money,
+    pub outflow: Money,
+    pub balance: Money,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BalancesOut {
+    pub ok: bool,
+    pub action: String,
+    pub count: usize,
+    pub balances: Vec<BalanceOut>,
+    pub positive: Money,
+    pub negative: Money,
+    pub net: Money,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct BalancesArgs {
+    /// 只看某个账户（名称或 ID）
+    #[serde(default)]
+    pub account: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct CategoryStatOut {
     pub id: String,
     pub path: String,
@@ -959,6 +986,49 @@ impl SuanpanServer {
             action: "accounts".into(),
             count: accounts.len(),
             accounts,
+        }))
+    }
+
+    #[tool(
+        name = "suanpan_balances",
+        description = "账户余额（期初 + 流水）。正余额是资产，负余额是欠款；人账户的余额正数是别人欠你、负数是你欠别人。"
+    )]
+    async fn balances(
+        &self,
+        Parameters(args): Parameters<BalancesArgs>,
+    ) -> Result<Json<BalancesOut>, String> {
+        let (db, _lock) = self.open(LockMode::Read, "mcp:balances").await?;
+        let accounts = db.list_accounts().await.map_err(err)?;
+        let rows = db.all_ledger_rows().await.map_err(err)?;
+        let mut balances = crate::balance::compute(&accounts, &rows);
+        if let Some(filter) = args.account.as_deref() {
+            let filter = filter.trim();
+            balances.retain(|b| b.id == filter || b.name == filter);
+            if balances.is_empty() {
+                return Err(format!("未找到账户: {}", filter));
+            }
+        } else {
+            balances.retain(|b| b.balance != rust_decimal::Decimal::ZERO);
+        }
+        balances.sort_by(|a, b| b.balance.cmp(&a.balance));
+        let (positive, negative, net) = crate::balance::summarize(&balances);
+        Ok(Json(BalancesOut {
+            ok: true,
+            action: "balances".into(),
+            count: balances.len(),
+            balances: balances
+                .iter()
+                .map(|b| BalanceOut {
+                    account: b.name.clone(),
+                    opening: Money(b.opening),
+                    inflow: Money(b.inflow),
+                    outflow: Money(b.outflow),
+                    balance: Money(b.balance),
+                })
+                .collect(),
+            positive: Money(positive),
+            negative: Money(negative),
+            net: Money(net),
         }))
     }
 
