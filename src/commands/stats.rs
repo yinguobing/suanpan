@@ -414,14 +414,21 @@ fn print_hierarchical_category_stats(
     }
 
     if has_expense {
-        print_category_section(stats, "分类", "总支出", show_ids, output_format);
+        print_category_section(stats, "分类", "总支出", "总计", show_ids, output_format);
     }
 
     if has_income {
         if has_expense {
             print_empty_line();
         }
-        print_category_section(income_stats, "收入分类", "总收入", show_ids, output_format);
+        print_category_section(
+            income_stats,
+            "收入分类",
+            "总收入",
+            "收入总计",
+            show_ids,
+            output_format,
+        );
     }
 }
 
@@ -430,6 +437,7 @@ fn print_category_section(
     stats: &[HierarchicalCategoryStats],
     header: &str,
     total_label: &str,
+    machine_total_label: &str,
     show_ids: bool,
     output_format: OutputFormat,
 ) {
@@ -440,7 +448,7 @@ fn print_category_section(
 
             // 打印总计
             let total: Decimal = stats.iter().map(|s| s.total_amount).sum();
-            println!("{}总计|{}|{}|100%", "", total, total);
+            println!("{}|{}|{}|100%", machine_total_label, total, total);
         }
         OutputFormat::Human => {
             let mut table = OutputTable::new(output_format);
