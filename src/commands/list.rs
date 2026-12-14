@@ -214,15 +214,27 @@ pub async fn execute(db: &Database, args: ListArgs, output_format: OutputFormat)
         std::fs::write(&output_path, content)?;
         match output_format {
             OutputFormat::Machine => println!(
-                "EXPORTED:{}:{}",
+                "EXPORTED:{}/{}:{}",
                 transactions.len().min(args.limit),
+                view.total,
                 output_path
             ),
-            OutputFormat::Human => println!(
-                "[OK] 已导出 {} 条记录到: {}",
-                transactions.len().min(args.limit),
-                output_path
-            ),
+            OutputFormat::Human => {
+                if view.total > transactions.len().min(args.limit) {
+                    println!(
+                        "[OK] 已导出 {} 条（符合条件共 {} 条，已截断）到: {}",
+                        transactions.len().min(args.limit),
+                        view.total,
+                        output_path
+                    )
+                } else {
+                    println!(
+                        "[OK] 已导出 {} 条记录到: {}",
+                        transactions.len().min(args.limit),
+                        output_path
+                    )
+                }
+            }
         }
         truncated_hint(transactions.len().min(args.limit));
         return Ok(());

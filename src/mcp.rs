@@ -274,6 +274,11 @@ pub struct ListOut {
     pub action: String,
     #[schemars(schema_with = "unsigned_schema")]
     pub count: usize,
+    /// 满足条件的总条数；大于 count 说明被 limit 截断
+    #[schemars(schema_with = "unsigned_schema")]
+    pub total: usize,
+    /// 是否被截断（为 true 时应该继续翻页或用更窄的筛选）
+    pub truncated: bool,
     pub transactions: Vec<TxOut>,
 }
 
@@ -782,10 +787,13 @@ impl SuanpanServer {
             })
             .collect();
 
+        let total = view.total;
         Ok(Json(ListOut {
             ok: true,
             action: "list_transactions".into(),
             count: transactions.len(),
+            total,
+            truncated: total > transactions.len(),
             transactions,
         }))
     }
