@@ -175,6 +175,8 @@ pub struct StatsOut {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub by_category: Vec<CategoryStatOut>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub by_category_income: Vec<CategoryStatOut>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub by_account: Vec<AccountStatOut>,
 }
 
@@ -575,6 +577,7 @@ fn stats_out(
         net: Money(net),
         count,
         by_category: Vec::new(),
+        by_category_income: Vec::new(),
         by_account: Vec::new(),
     }
 }
@@ -808,10 +811,14 @@ impl SuanpanServer {
                 by_category: true,
                 ..base.clone()
             };
-            if let stats_cmd::StatsView::Hierarchical { rows, .. } =
-                stats_cmd::compute(&db, &cat_args).await.map_err(err)?
+            if let stats_cmd::StatsView::Hierarchical {
+                rows,
+                income_rows,
+                ..
+            } = stats_cmd::compute(&db, &cat_args).await.map_err(err)?
             {
                 out.by_category = flatten_category_stats(&rows);
+                out.by_category_income = flatten_category_stats(&income_rows);
             }
         }
 

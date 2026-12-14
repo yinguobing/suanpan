@@ -40,6 +40,16 @@ async fn main() -> Result<()> {
 
     // 初始化数据库
     let db_path = data_dir.join("data.db");
+
+    // 导入前自动备份一份（dry-run 不备份）：导入是唯一会大批写账本的操作
+    if let Commands::Import(args) = &cli.command {
+        if !args.dry_run {
+            if let Err(e) = backup_ledger(&data_dir, &db_path) {
+                eprintln!("[警告] 备份失败（继续导入）: {}", e);
+            }
+        }
+    }
+
     let db = Database::new(&db_path).await?;
 
     // 执行命令
@@ -61,6 +71,25 @@ async fn main() -> Result<()> {
         Commands::Mcp => unreachable!("MCP 在取锁前已经处理"),
     }
 
+    Ok(())
+}
+
+/// 导入前把 data.db 复制到 `backups/data.db.<时间戳>`。
+///
+/// SurrealKV 的数据目录是 `data.db` 这个目录而不是单文件，所以按目录递归复制。
+fn backup_ledger(data_dir: &std::path::Path, db_path: &std::path::Path) -> std::io::Result<()> {
+    use std::process::Command as Proc;
+
+    let backups = data_dir.join("backups");
+    std::fs::create_dir_all(&backups)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let dest = backups.join(format!("data.db.{}", stamp));
+
+    let status = Proc::new("cp").arg("-a").arg(db_path).arg(&dest).status()?;
+    if !status.success() {
+        return Err(std::io::Error::other("cp 返回非零"));
+    }
+    eprintln!("[备份] {}", dest.display());
     Ok(())
 }
 

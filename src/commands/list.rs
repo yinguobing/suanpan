@@ -107,11 +107,15 @@ pub struct ListView {
     pub transactions: Vec<Transaction>,
     pub account_names: std::collections::HashMap<String, String>,
     pub category_names: std::collections::HashMap<String, String>,
+    /// 满足筛选条件的总条数（可能大于返回条数）
+    pub total: usize,
 }
 
 /// 解析参数、取数，不打印
 pub async fn compute(db: &Database, args: &ListArgs) -> Result<ListView> {
     // 交易类型统一解析成库里的显示名：expense/支出、credit/债权变更、借出 都能用
+    // --limit 0 表示「不限条数」
+    let limit = if args.limit == 0 { None } else { Some(args.limit) };
     let tx_type = match args.tx_type.as_deref() {
         Some(raw) => Some(
             crate::models::TxType::from_str(raw)
@@ -131,9 +135,29 @@ pub async fn compute(db: &Database, args: &ListArgs) -> Result<ListView> {
             args.search.as_deref(),
             args.min_amount,
             args.max_amount,
-            Some(args.limit),
+            limit,
         )
         .await?;
+
+    // 被 limit 截断时，再查一次总数，用于「只看得到一部分」的提示
+    let total = match limit {
+        Some(l) if transactions.len() == l => {
+            db.query_transactions(
+                args.from.as_deref(),
+                args.to.as_deref(),
+                args.category.as_deref(),
+                tx_type.as_deref(),
+                args.account.as_deref(),
+                args.search.as_deref(),
+                args.min_amount,
+                args.max_amount,
+                None,
+            )
+            .await?
+            .len()
+        }
+        _ => transactions.len(),
+    };
 
     let accounts = db.list_accounts().await?;
     let account_names = accounts.into_iter().map(|a| (a.id, a.name)).collect();
@@ -145,6 +169,7 @@ pub async fn compute(db: &Database, args: &ListArgs) -> Result<ListView> {
         transactions,
         account_names,
         category_names,
+        total,
     })
 }
 
@@ -161,6 +186,19 @@ pub async fn execute(db: &Database, args: ListArgs, output_format: OutputFormat)
         }
         return Ok(());
     }
+
+    // 被 limit 截断时明确提示，避免把「最近的 N 条」当成全部
+    let truncated_hint = |shown: usize| {
+        if view.total > shown {
+            match output_format {
+                OutputFormat::Machine => println!("SHOWING:{}:{}", shown, view.total),
+                OutputFormat::Human => println!(
+                    "[提示] 只显示 {} 条，符合条件共 {} 条（--limit 0 看全部，或用 --from/--to 缩小范围）",
+                    shown, view.total
+                ),
+            }
+        }
+    };
 
     // 如果有输出文件，先写入文件
     if let Some(output_path) = args.output {
@@ -186,6 +224,7 @@ pub async fn execute(db: &Database, args: ListArgs, output_format: OutputFormat)
                 output_path
             ),
         }
+        truncated_hint(transactions.len().min(args.limit));
         return Ok(());
     }
 
@@ -214,6 +253,7 @@ pub async fn execute(db: &Database, args: ListArgs, output_format: OutputFormat)
         }
     }
 
+    truncated_hint(transactions.len().min(args.limit));
     Ok(())
 }
 

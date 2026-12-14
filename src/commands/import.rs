@@ -162,43 +162,71 @@ pub async fn execute(db: &Database, args: ImportArgs, output_format: OutputForma
     let mut imported = 0;
     let mut skipped = 0;
 
-    if !args.skip_dedup {
-        let existing = db.list_transactions(10000).await?;
-        let existing_set: std::collections::HashSet<_> = existing
-            .iter()
-            .map(|tx| {
-                format!(
-                    "{}-{}-{}-{}",
-                    tx.timestamp,
-                    tx.amount,
-                    tx.account_from_id,
-                    tx.description.as_deref().unwrap_or("")
-                )
-            })
-            .collect();
+    // 去重按「次数」算：库里已有 N 条同键记录，文件里有 M 条，就只导入 M-N 条。
+    // 这样同一秒的两笔真实消费不会被误杀，重复导入同一份文件也不会翻倍。
+    let existing_counts = if args.skip_dedup {
+        std::collections::HashMap::new()
+    } else {
+        // 上限取一个足够大的值（SurrealDB 不接受 usize::MAX，会变成 -1）
+        let existing = db.list_transactions(1_000_000).await?;
+        // 库里存的是账户 ID，解析出来的是账户名，比较前要统一成名字
+        let accounts = db.list_accounts().await?;
+        let account_names: std::collections::HashMap<String, String> =
+            accounts.into_iter().map(|a| (a.id, a.name)).collect();
+        let mut counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for tx in &existing {
+            *counts
+                .entry(dedup_key(
+                    &tx.timestamp.to_owned().into_inner().to_rfc3339(),
+                    &tx.amount.to_string(),
+                    account_names
+                        .get(&tx.account_from_id)
+                        .map(|s| s.as_str())
+                        .unwrap_or(&tx.account_from_id),
+                    tx.description.as_deref().unwrap_or(""),
+                ))
+                .or_insert(0) += 1;
+        }
+        counts
+    };
+    let mut existing_counts = existing_counts;
 
-        for tx in transactions {
-            let key = format!(
-                "{}-{}-{}-{}",
-                tx.timestamp,
-                tx.amount,
-                tx.account_from,
-                tx.description.as_deref().unwrap_or("")
-            );
-
-            if existing_set.contains(&key) {
+    // 逐条落库；中途失败就把这次已经写进去的记录删掉，避免留下半截
+    let mut created: Vec<String> = Vec::new();
+    for tx in transactions {
+        let key = dedup_key(
+            &tx.timestamp.to_rfc3339(),
+            &tx.amount.to_string(),
+            &tx.account_from,
+            tx.description.as_deref().unwrap_or(""),
+        );
+        if let Some(left) = existing_counts.get_mut(&key) {
+            if *left > 0 {
+                *left -= 1;
                 skipped += 1;
                 continue;
             }
-
-            import_single_transaction(db, tx).await?;
-            imported += 1;
         }
-    } else {
-        // 不检查重复，直接导入
-        for tx in transactions {
-            import_single_transaction(db, tx).await?;
-            imported += 1;
+
+        match import_single_transaction(db, tx).await {
+            Ok(id) => {
+                created.push(id);
+                imported += 1;
+            }
+            Err(e) => {
+                if !created.is_empty() {
+                    let _ = db.delete_by_short_ids(&created).await;
+                    match output_format {
+                        OutputFormat::Machine => println!("ROLLBACK:{}", created.len()),
+                        OutputFormat::Human => println!(
+                            "[回滚] 已删除本次导入的 {} 条记录",
+                            created.len()
+                        ),
+                    }
+                }
+                return Err(e);
+            }
         }
     }
 
@@ -215,7 +243,12 @@ pub async fn execute(db: &Database, args: ImportArgs, output_format: OutputForma
     Ok(())
 }
 
-async fn import_single_transaction(db: &Database, tx: ParsedTransaction) -> Result<()> {
+/// 去重键：时间 + 金额 + 账户 + 备注
+fn dedup_key(time: &str, amount: &str, account: &str, description: &str) -> String {
+    format!("{}-{}-{}-{}", time, amount, account, description)
+}
+
+async fn import_single_transaction(db: &Database, tx: ParsedTransaction) -> Result<String> {
     // 查找或创建账户、分类
     let account_from = db.find_or_create_account_by_name(&tx.account_from).await?;
     let account_to_id = if let Some(ref to) = tx.account_to {
@@ -238,9 +271,20 @@ async fn import_single_transaction(db: &Database, tx: ParsedTransaction) -> Resu
     .with_timestamp(tx.timestamp)
     .with_source(TxSource::CsvImport);
 
-    db.create_transaction(transaction).await?;
+    let created = db.create_transaction(transaction).await?;
+    let short_id = created
+        .id
+        .as_ref()
+        .map(|rid| {
+            rid.to_string()
+                .split(':')
+                .nth(1)
+                .map(|s| s.chars().take(12).collect::<String>())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
 
-    Ok(())
+    Ok(short_id)
 }
 
 /// 解析 Excel 文件

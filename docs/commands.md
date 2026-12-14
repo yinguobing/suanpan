@@ -53,6 +53,9 @@ suanpan list --limit 20
 # 按日期范围查询
 suanpan list --from 2026-01-01 --to 2026-01-31
 
+# --limit 0 表示不限条数；被截断时会提示 SHOWING:显示数:总数
+suanpan list --from 2026-01-01 --to 2026-01-31 --limit 0
+
 # 按分类筛选
 suanpan list --category "餐饮"
 

@@ -621,6 +621,19 @@ impl Database {
         from: Option<DateTime<Utc>>,
         to: Option<DateTime<Utc>>,
     ) -> Result<Vec<HierarchicalCategoryStats>> {
+        self.get_hierarchical_category_stats_for(from, to, crate::models::TxType::Expense)
+            .await
+    }
+
+    /// 按分类层级汇总指定类型（支出/收入）的金额。
+    ///
+    /// 百分比的分母是该类型自身的合计，所以收入的分类占比与支出互不影响。
+    pub async fn get_hierarchical_category_stats_for(
+        &self,
+        from: Option<DateTime<Utc>>,
+        to: Option<DateTime<Utc>>,
+        tx_type: crate::models::TxType,
+    ) -> Result<Vec<HierarchicalCategoryStats>> {
         use std::collections::HashMap;
 
         // 1. 获取所有分类
@@ -676,10 +689,10 @@ impl Database {
             .take(0)
             .map_err(|e| FinanceError::Database(Box::new(e)))?;
 
-        // 3. 按分类ID汇总支出金额（只统计 Expense 类型）
+        // 3. 按分类ID汇总金额（只统计指定类型）
         let mut direct_amounts: HashMap<String, Decimal> = HashMap::new();
         for tx in &transactions {
-            if matches!(tx.tx_type, crate::models::TxType::Expense) {
+            if tx.tx_type == tx_type {
                 *direct_amounts
                     .entry(tx.category_id.clone())
                     .or_insert(Decimal::ZERO) += tx.amount;

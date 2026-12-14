@@ -50,6 +50,8 @@ pub enum StatsView {
     Hierarchical {
         title: String,
         rows: Vec<HierarchicalCategoryStats>,
+        /// 收入侧的分类汇总（与支出分开算占比）
+        income_rows: Vec<HierarchicalCategoryStats>,
     },
     /// 账户统计（`--by-account` / `--account`）
     ByAccount {
@@ -165,10 +167,16 @@ pub async fn compute(db: &Database, args: &StatsArgs) -> Result<StatsView> {
     // 层级分类统计
     if args.by_category {
         let (from_dt, to_dt) = resolve_bounds(args)?;
-        let rows = db.get_hierarchical_category_stats(from_dt, to_dt).await?;
+        let rows = db
+            .get_hierarchical_category_stats_for(from_dt, to_dt, crate::models::TxType::Expense)
+            .await?;
+        let income_rows = db
+            .get_hierarchical_category_stats_for(from_dt, to_dt, crate::models::TxType::Income)
+            .await?;
         return Ok(StatsView::Hierarchical {
             title: hierarchical_title(args)?,
             rows,
+            income_rows,
         });
     }
 
@@ -201,9 +209,17 @@ pub async fn execute(db: &Database, args: StatsArgs, output_format: OutputFormat
         StatsView::Period(stats) => {
             print_period_stats(&stats, args.by_category, args.show_ids, output_format)
         }
-        StatsView::Hierarchical { title, rows } => {
-            print_hierarchical_category_stats(&rows, &title, args.show_ids, output_format)
-        }
+        StatsView::Hierarchical {
+            title,
+            rows,
+            income_rows,
+        } => print_hierarchical_category_stats(
+            &rows,
+            &income_rows,
+            &title,
+            args.show_ids,
+            output_format,
+        ),
         StatsView::ByAccount {
             rows,
             single_account,
@@ -378,6 +394,7 @@ fn print_category_breakdown(
 /// 打印层级分类统计
 fn print_hierarchical_category_stats(
     stats: &[HierarchicalCategoryStats],
+    income_stats: &[HierarchicalCategoryStats],
     title: &str,
     show_ids: bool,
     output_format: OutputFormat,
@@ -385,28 +402,49 @@ fn print_hierarchical_category_stats(
     print_title(title, output_format);
     print_empty_line();
 
-    // 检查是否有有效数据（非零金额）
-    let has_data = stats.iter().any(|s| s.total_amount != Decimal::ZERO);
-    if !has_data {
+    let has_expense = stats.iter().any(|s| s.total_amount != Decimal::ZERO);
+    let has_income = income_stats.iter().any(|s| s.total_amount != Decimal::ZERO);
+
+    if !has_expense && !has_income {
         match output_format {
             OutputFormat::Machine => println!("NO_DATA"),
-            OutputFormat::Human => println!("暂无支出数据"),
+            OutputFormat::Human => println!("暂无数据"),
         }
         return;
     }
 
+    if has_expense {
+        print_category_section(stats, "分类", "总支出", show_ids, output_format);
+    }
+
+    if has_income {
+        if has_expense {
+            print_empty_line();
+        }
+        print_category_section(income_stats, "收入分类", "总收入", show_ids, output_format);
+    }
+}
+
+/// 打印一组（支出或收入）的层级分类表
+fn print_category_section(
+    stats: &[HierarchicalCategoryStats],
+    header: &str,
+    total_label: &str,
+    show_ids: bool,
+    output_format: OutputFormat,
+) {
     match output_format {
         OutputFormat::Machine => {
-            println!("分类|直接金额|汇总金额|占比");
+            println!("{}|直接金额|汇总金额|占比", header);
             print_hierarchical_machine(stats, show_ids, "");
 
             // 打印总计
             let total: Decimal = stats.iter().map(|s| s.total_amount).sum();
-            println!("总计|{}|{}|100%", total, total);
+            println!("{}总计|{}|{}|100%", "", total, total);
         }
         OutputFormat::Human => {
             let mut table = OutputTable::new(output_format);
-            table.set_header(vec!["分类", "直接金额", "汇总金额", "占比"]);
+            table.set_header(vec![header, "直接金额", "汇总金额", "占比"]);
 
             // 递归添加行
             fn add_rows(
@@ -464,10 +502,10 @@ fn print_hierarchical_category_stats(
             add_rows(&mut table, stats, show_ids, 0);
             table.print();
 
-            // 打印总计（净支出，已扣除退款）
+            // 打印总计（净额，已扣除退款）
             let total: Decimal = stats.iter().map(|s| s.total_amount).sum();
             print_empty_line();
-            println!("总支出: ¥{}", total);
+            println!("{}: ¥{}", total_label, total);
         }
     }
 }
