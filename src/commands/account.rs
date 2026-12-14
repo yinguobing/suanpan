@@ -246,10 +246,7 @@ async fn set_opening(
     }
 
     match output_format {
-        OutputFormat::Machine => println!(
-            "OPENING_SET:{}:{}",
-            account.name, args.amount
-        ),
+        OutputFormat::Machine => println!("OPENING_SET:{}:{}", account.name, args.amount),
         OutputFormat::Human => {
             print_success(
                 &format!("{} 的期初余额已设为 ¥{}", account.name, args.amount),

@@ -847,9 +847,7 @@ impl SuanpanServer {
                 ..base.clone()
             };
             if let stats_cmd::StatsView::Hierarchical {
-                rows,
-                income_rows,
-                ..
+                rows, income_rows, ..
             } = stats_cmd::compute(&db, &cat_args).await.map_err(err)?
             {
                 out.by_category = flatten_category_stats(&rows);
@@ -1018,7 +1016,7 @@ impl SuanpanServer {
         } else {
             balances.retain(|b| b.balance != rust_decimal::Decimal::ZERO);
         }
-        balances.sort_by(|a, b| b.balance.cmp(&a.balance));
+        balances.sort_by_key(|b| std::cmp::Reverse(b.balance));
         let (positive, negative, net) = crate::balance::summarize(&balances);
         Ok(Json(BalancesOut {
             ok: true,

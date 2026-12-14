@@ -202,20 +202,25 @@ mod tests {
     use super::*;
     use std::str::FromStr;
 
-
     #[test]
     fn test_parse_local_datetime_date_only() {
         let dt = crate::time::parse_local_datetime("2026-01-23").unwrap();
         // 只给日期时按当天中午 12:00 解释
         let local = dt.with_timezone(&chrono::Local);
-        assert_eq!(local.format("%Y-%m-%d %H:%M:%S").to_string(), "2026-01-23 12:00:00");
+        assert_eq!(
+            local.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "2026-01-23 12:00:00"
+        );
     }
 
     #[test]
     fn test_parse_local_datetime_with_seconds() {
         let dt = crate::time::parse_local_datetime("2026-01-23 11:02:49").unwrap();
         let local = dt.with_timezone(&chrono::Local);
-        assert_eq!(local.format("%Y-%m-%d %H:%M:%S").to_string(), "2026-01-23 11:02:49");
+        assert_eq!(
+            local.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "2026-01-23 11:02:49"
+        );
     }
 
     #[test]

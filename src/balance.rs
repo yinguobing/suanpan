@@ -40,7 +40,10 @@ impl AccountBalance {
             name: account.name.clone(),
             account_type: account.account_type,
             opening: account.opening_balance,
-            opening_at: account.opening_date.as_ref().map(|d| *d.to_owned().into_inner()),
+            opening_at: account
+                .opening_date
+                .as_ref()
+                .map(|d| *d.to_owned().into_inner()),
             inflow: Decimal::ZERO,
             outflow: Decimal::ZERO,
             balance: account.opening_balance,
@@ -64,7 +67,7 @@ pub fn compute(accounts: &[Account], rows: &[LedgerRow]) -> Vec<AccountBalance> 
         .map(|(i, b)| (b.id.clone(), i))
         .collect();
 
-    let mut apply = |id: &str,
+    let apply = |id: &str,
                      delta: Decimal,
                      inflow: bool,
                      at: DateTime<Utc>,
@@ -123,9 +126,7 @@ mod tests {
     use rust_decimal_macros::dec;
 
     fn at(s: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(s)
-            .unwrap()
-            .with_timezone(&Utc)
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
     }
 
     fn account(name: &str, opening: Decimal) -> Account {
@@ -154,8 +155,20 @@ mod tests {
     fn test_expense_and_income() {
         let accounts = vec![account("现金", dec!(100))];
         let rows = vec![
-            row(TxType::Expense, dec!(30), "现金", None, "2026-01-02T00:00:00Z"),
-            row(TxType::Income, dec!(50), "现金", None, "2026-01-03T00:00:00Z"),
+            row(
+                TxType::Expense,
+                dec!(30),
+                "现金",
+                None,
+                "2026-01-02T00:00:00Z",
+            ),
+            row(
+                TxType::Income,
+                dec!(50),
+                "现金",
+                None,
+                "2026-01-03T00:00:00Z",
+            ),
         ];
         let b = compute(&accounts, &rows);
         assert_eq!(b[0].balance, dec!(120)); // 100 - 30 + 50
@@ -228,8 +241,20 @@ mod tests {
         ));
         let accounts = vec![a];
         let rows = vec![
-            row(TxType::Expense, dec!(999), "招行", None, "2025-06-01T00:00:00Z"),
-            row(TxType::Expense, dec!(40), "招行", None, "2026-02-01T00:00:00Z"),
+            row(
+                TxType::Expense,
+                dec!(999),
+                "招行",
+                None,
+                "2025-06-01T00:00:00Z",
+            ),
+            row(
+                TxType::Expense,
+                dec!(40),
+                "招行",
+                None,
+                "2026-02-01T00:00:00Z",
+            ),
         ];
         let b = compute(&accounts, &rows);
         assert_eq!(b[0].balance, dec!(960)); // 1000 - 40，2025 那笔不算

@@ -157,7 +157,8 @@ impl Database {
 
     /// 取全部流水（算余额用，不带 LIMIT）
     pub async fn all_ledger_rows(&self) -> Result<Vec<crate::balance::LedgerRow>> {
-        let sql = "SELECT tx_type, amount, account_from_id, account_to_id, timestamp FROM transaction";
+        let sql =
+            "SELECT tx_type, amount, account_from_id, account_to_id, timestamp FROM transaction";
         let mut result = self
             .db
             .query(sql)

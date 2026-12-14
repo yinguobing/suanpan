@@ -115,11 +115,15 @@ pub struct ListView {
 pub async fn compute(db: &Database, args: &ListArgs) -> Result<ListView> {
     // 交易类型统一解析成库里的显示名：expense/支出、credit/债权变更、借出 都能用
     // --limit 0 表示「不限条数」
-    let limit = if args.limit == 0 { None } else { Some(args.limit) };
+    let limit = if args.limit == 0 {
+        None
+    } else {
+        Some(args.limit)
+    };
     let tx_type = match args.tx_type.as_deref() {
         Some(raw) => Some(
             crate::models::TxType::from_str(raw)
-                .map_err(|e| crate::error::FinanceError::Validation(e))?
+                .map_err(crate::error::FinanceError::Validation)?
                 .as_db_str()
                 .to_string(),
         ),
@@ -141,8 +145,8 @@ pub async fn compute(db: &Database, args: &ListArgs) -> Result<ListView> {
 
     // 被 limit 截断时，再查一次总数，用于「只看得到一部分」的提示
     let total = match limit {
-        Some(l) if transactions.len() == l => {
-            db.query_transactions(
+        Some(l) if transactions.len() == l => db
+            .query_transactions(
                 args.from.as_deref(),
                 args.to.as_deref(),
                 args.category.as_deref(),
@@ -154,8 +158,7 @@ pub async fn compute(db: &Database, args: &ListArgs) -> Result<ListView> {
                 None,
             )
             .await?
-            .len()
-        }
+            .len(),
         _ => transactions.len(),
     };
 

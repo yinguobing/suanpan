@@ -39,10 +39,7 @@ pub async fn execute(db: &Database, args: BalanceArgs, output_format: OutputForm
             .cloned()
             .collect();
         if matched.is_empty() {
-            return Err(FinanceError::Validation(format!(
-                "未找到账户 '{}'",
-                filter
-            )));
+            return Err(FinanceError::Validation(format!("未找到账户 '{}'", filter)));
         }
         balances = matched;
     } else if !args.show_zero {
@@ -50,7 +47,7 @@ pub async fn execute(db: &Database, args: BalanceArgs, output_format: OutputForm
     }
 
     // 余额从大到小；应收/应付（人账户）排在后面，读起来更顺
-    balances.sort_by(|a, b| b.balance.cmp(&a.balance));
+    balances.sort_by_key(|b| std::cmp::Reverse(b.balance));
 
     if balances.is_empty() {
         match output_format {

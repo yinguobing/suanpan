@@ -161,7 +161,11 @@ pub async fn execute(db: &Database, args: UpdateArgs, output_format: OutputForma
         } else {
             None
         },
-        tag_ids: if tag_ids.is_empty() { None } else { Some(tag_ids) },
+        tag_ids: if tag_ids.is_empty() {
+            None
+        } else {
+            Some(tag_ids)
+        },
     };
 
     // 执行更新

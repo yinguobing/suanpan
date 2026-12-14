@@ -53,7 +53,9 @@ impl FromStr for TxType {
             "expense" | "支出" => Ok(TxType::Expense),
             "income" | "收入" => Ok(TxType::Income),
             "transfer" | "转账" => Ok(TxType::Transfer),
-            "debtchange" | "debt" | "d" | "债务变动" | "借入" | "还债" => Ok(TxType::DebtChange),
+            "debtchange" | "debt" | "d" | "债务变动" | "借入" | "还债" => {
+                Ok(TxType::DebtChange)
+            }
             "creditchange" | "credit" | "c" | "债权变动" | "借出" | "收债" => {
                 Ok(TxType::CreditChange)
             }

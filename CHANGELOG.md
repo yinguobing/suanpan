@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 ### Added
 - **账户期初余额 + `suanpan balance`**：账户多了 `opening_balance` / `opening_date` 两个字段，
   余额 = 期初 + 流入 − 流出（设了期初日期就只累计之后的流水）。`suanpan balance` 列出每个账户的

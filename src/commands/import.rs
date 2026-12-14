@@ -173,8 +173,7 @@ pub async fn execute(db: &Database, args: ImportArgs, output_format: OutputForma
         let accounts = db.list_accounts().await?;
         let account_names: std::collections::HashMap<String, String> =
             accounts.into_iter().map(|a| (a.id, a.name)).collect();
-        let mut counts: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for tx in &existing {
             *counts
                 .entry(dedup_key(
@@ -219,10 +218,9 @@ pub async fn execute(db: &Database, args: ImportArgs, output_format: OutputForma
                     let _ = db.delete_by_short_ids(&created).await;
                     match output_format {
                         OutputFormat::Machine => println!("ROLLBACK:{}", created.len()),
-                        OutputFormat::Human => println!(
-                            "[回滚] 已删除本次导入的 {} 条记录",
-                            created.len()
-                        ),
+                        OutputFormat::Human => {
+                            println!("[回滚] 已删除本次导入的 {} 条记录", created.len())
+                        }
                     }
                 }
                 return Err(e);
