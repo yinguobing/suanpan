@@ -68,10 +68,10 @@ pub fn compute(accounts: &[Account], rows: &[LedgerRow]) -> Vec<AccountBalance> 
         .collect();
 
     let apply = |id: &str,
-                     delta: Decimal,
-                     inflow: bool,
-                     at: DateTime<Utc>,
-                     balances: &mut Vec<AccountBalance>| {
+                 delta: Decimal,
+                 inflow: bool,
+                 at: DateTime<Utc>,
+                 balances: &mut Vec<AccountBalance>| {
         if let Some(&i) = index.get(id) {
             let b = &mut balances[i];
             // 设了期初日期，就只算它之后的流水
